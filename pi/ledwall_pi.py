@@ -8,6 +8,7 @@ rpi-rgb-led-matrix (github.com/hzeller/rpi-rgb-led-matrix).
 
   UDP 4210   LEDWall-Pakete (FRAME_PART, FRAME_RGB888/565, SHOW, FILL, BRIGHTNESS, TEST, IDENT, BLACKOUT)
   HTTP 80    GET /api/state            Zustand als JSON (wie INFO beim Zero)
+             POST /api/frame           Live-Vorschau: LEDWall-Pakete im Rumpf (wie per UDP)
              GET /api/cmd?c=<befehl>   SET k=v …, SAVE, TEST n, IDENT s, BLACKOUT 0|1, DEFAULTS, REBOOT
 
 Einstellungen: /etc/ledwall-pi/config.json (gespeichert), /run/ledwall-pi.json (ausprobiert,
@@ -26,7 +27,7 @@ from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 CONFIG_PATH = os.environ.get('LEDWALL_PI_CONFIG', '/etc/ledwall-pi/config.json')
 RUNTIME_PATH = os.environ.get('LEDWALL_PI_RUNTIME', '/run/ledwall-pi.json')
 
@@ -542,6 +543,17 @@ def make_http(rx):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            # Live-Vorschau per HTTP: Rumpf = ein oder mehrere LEDWall-Pakete (wie per UDP)
+            u = urlparse(self.path)
+            n = int(self.headers.get('Content-Length') or 0)
+            body = self.rfile.read(n) if 0 < n <= 1 << 20 else b''
+            if u.path == '/api/frame' and body:
+                rx.on_datagram(body)
+                self._send({'ok': True, 'frames': rx.frames})
+            else:
+                self._send({'ok': False}, 400)
 
         def do_GET(self):
             u = urlparse(self.path)
