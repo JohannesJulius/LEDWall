@@ -17,6 +17,7 @@
     devices: [],          // vom DeviceManager
     firmware: { receiver: { version: '', available: false }, sender: { version: '', available: false } },
     patterns: {},         // Sender-Port -> Patternliste
+    piHosts: loadPiHosts(), // Raspberry Pi als Empfänger per WLAN (Adressen)
     netHosts: loadHosts(),// Pico 2W, die per WLAN verbunden werden (Adressen)
     netOffline: {},       // Adresse -> true, wenn nicht erreichbar
     netBusy: {},
@@ -60,8 +61,81 @@
     try { localStorage.setItem('ledwall-net-hosts', JSON.stringify(st.netHosts)); } catch (e) { /* egal */ }
   }
   const isNet = (port) => String(port).startsWith('net:');
-  const hostOf = (port) => String(port).slice(4);
-  const netDevices = () => st.netHosts.map((h) => ({ id: 'net:' + h, kind: 'sender', port: 'net:' + h, net: true, host: h }));
+  const hostOf = (port) => String(port).replace(/^(net|pi):/, '');
+  const netDevices = () => st.netHosts.map((h) => ({ id: 'net:' + h, kind: 'sender', port: 'net:' + h, net: true, host: h }))
+    .concat(st.piHosts.map((h) => ({ id: 'pi:' + h, kind: 'receiver', port: 'pi:' + h, pi: true, host: h })));
+  const isPi = (port) => String(port).startsWith('pi:');
+  function loadPiHosts() {
+    try { return JSON.parse(localStorage.getItem('ledwall-pi-hosts') || '[]'); } catch (e) { return []; }
+  }
+  function savePiHosts() {
+    try { localStorage.setItem('ledwall-pi-hosts', JSON.stringify(st.piHosts)); } catch (e) { /* egal */ }
+  }
+
+  // Raspberry Pi als Empfänger: Befehle per HTTP (/api/cmd), Zustand per /api/state.
+  // Antworten wie beim Zero über onLine („OK“/„ERR …“ und „INFO {json}“).
+  const piSig = {};
+  async function piSend(port, text) {
+    const host = String(port).slice(3);
+    const isInfo = text === 'INFO';
+    if (isInfo && st.netBusy[host]) return;
+    const url = 'http://' + host + (isInfo ? '/api/state' : '/api/cmd?c=' + encodeURIComponent(text));
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => ctl && ctl.abort(), 3000);
+    if (isInfo) st.netBusy[host] = true;
+    try {
+      const r = await fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined });
+      const j = await r.json();
+      const wasOffline = st.netOffline[host];
+      st.netOffline[host] = false;
+      if (!isInfo) { const reply = j.reply || 'OK'; onLine(port, reply.startsWith('OK') ? 'OK' : reply); }
+      delete j.reply;
+      // Nur bei geänderten Einstellungen neu aufbauen; Zähler (Bilder, fps) still aktualisieren
+      const sig = JSON.stringify([j.name, j.addr, j.w, j.h, j.pw, j.ph, j.panels, j.order, j.bright, j.div, j.mapping, j.saved, j.test, j.ver]);
+      if (st.info[port] && piSig[port] === sig && !wasOffline) {
+        Object.assign(st.info[port], j);
+        const stat = document.getElementById('piStats');
+        if (stat && selected() && selected().port === port) stat.textContent = piStatsText(j);
+      } else {
+        piSig[port] = sig;
+        onLine(port, 'INFO ' + JSON.stringify(j));
+      }
+      if (wasOffline) renderList();
+    } catch (err) {
+      if (!st.netOffline[host]) { st.netOffline[host] = true; renderList(); }
+      if (!isInfo) onLine(port, 'ERR keine Verbindung zu ' + host);
+    } finally {
+      clearTimeout(timer);
+      if (isInfo) st.netBusy[host] = false;
+    }
+  }
+  const piStatsText = (j) => (j.ip || '') + ' · ' + (j.frames || 0) + ' Bilder empfangen · ' + (j.fps || 0).toFixed(0) + ' fps' +
+    (j.crcErrors ? ' · ' + j.crcErrors + ' fehlerhafte Pakete' : '');
+
+  function addPiHost() {
+    const raw = prompt('Adresse des Raspberry Pi im WLAN (z. B. ledwall-pi.local oder 192.168.1.60):', 'ledwall-pi.local');
+    const h = (raw || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!h) return;
+    if (!st.piHosts.includes(h)) st.piHosts.push(h);
+    savePiHosts();
+    st.devices = st.devices.filter((d) => !d.net && !d.pi).concat(netDevices());
+    st.sel = 'pi:' + h;
+    piSend('pi:' + h, 'INFO');
+    renderList();
+    renderDetail();
+  }
+
+  function removePiHost(host) {
+    st.piHosts = st.piHosts.filter((h) => h !== host);
+    savePiHosts();
+    const port = 'pi:' + host;
+    delete st.info[port];
+    st.preview.delete(port);
+    st.devices = st.devices.filter((d) => d.port !== port);
+    if (st.sel === port) st.sel = null;
+    renderList();
+    renderDetail();
+  }
 
   // Pico 2W über WLAN: Befehle als HTTP-Anfrage, Antworten wie über USB an onLine weiterreichen
   async function netSend(port, text) {
@@ -117,7 +191,7 @@
     if (!h) return;
     if (!st.netHosts.includes(h)) st.netHosts.push(h);
     saveHosts();
-    st.devices = st.devices.filter((d) => !d.net).concat(netDevices());
+    st.devices = st.devices.filter((d) => !d.net && !d.pi).concat(netDevices());
     if (!keepSelection) st.sel = 'net:' + h;
     netSend('net:' + h, 'PATTERNS');
     renderList();
@@ -144,6 +218,7 @@
 
   function send(port, text) {
     if (isNet(port)) { netSend(port, text); return; }
+    if (isPi(port)) { piSend(port, text); return; }
     A.nativePost('device', { action: 'send', port, text });
   }
 
@@ -184,7 +259,7 @@
     return {
       addr: info.addr, name: info.name, w: info.w, h: info.h, pw: info.pw, ph: info.ph,
       panels: info.panels.map((p) => p.slice()), order: info.order, bright: info.bright,
-      gamma: info.gamma, div: info.div, baud: info.baud, out: info.out,
+      gamma: info.gamma, div: info.div, baud: info.baud, out: info.out, mapping: info.mapping,
     };
   }
 
@@ -192,7 +267,7 @@
     return 'SET addr=' + e.addr + ' name=' + encodeURIComponent(e.name || 'Wand') +
       ' w=' + e.w + ' h=' + e.h + ' pw=' + e.pw + ' ph=' + e.ph +
       ' panels=' + e.panels.map((p) => p.join(',')).join(';') +
-      ' order=' + e.order + ' bright=' + e.bright + ' gamma=' + e.gamma + ' div=' + e.div + ' baud=' + e.baud + (e.out === undefined ? '' : ' out=' + e.out);
+      ' order=' + e.order + ' bright=' + e.bright + ' gamma=' + e.gamma + ' div=' + e.div + ' baud=' + e.baud + (e.out === undefined ? '' : ' out=' + e.out) + (e.mapping ? ' mapping=' + e.mapping : '');
   }
 
   // ---------------------------------------------------------------- Ereignisse von der App
@@ -312,6 +387,12 @@
     const ul = $('deviceList');
     if (!ul) return;
     ul.innerHTML = '';
+    queueMicrotask(() => {
+      if (st.devices.length && !ul.querySelector('.add-pi')) {
+        ul.append(el('li', { class: 'empty add-pi', style: 'cursor:pointer', onclick: addPiHost },
+          el('div', { class: 'dname' }, '+ Raspberry Pi per WLAN verbinden')));
+      }
+    });
     $('fwInfo').textContent = A.NATIVE
       ? 'Mitgelieferte Firmware: Empfänger ' + (fwR().version || '–') + ' · Sender ' + (fwS().version || '–') : '';
     const addNet = el('li', { class: 'empty', style: 'cursor:pointer', onclick: addNetHost },
@@ -321,8 +402,11 @@
       ul.append(el('li', { class: 'empty' }, 'USB-Geräte lassen sich nur in der Mac-App erkennen und einrichten.'));
       st.devices = netDevices();
     }
+    const addPi = el('li', { class: 'empty', style: 'cursor:pointer', onclick: addPiHost },
+      el('div', { class: 'dname' }, '+ Raspberry Pi per WLAN verbinden'),
+      el('div', { class: 'dsub' }, 'Pi als Empfänger, z. B. ledwall-pi.local'));
     if (!st.devices.length) {
-      ul.append(addNet);
+      ul.append(addNet, addPi);
     }
     if (!st.devices.length && A.NATIVE) {
       ul.append(el('li', { class: 'empty' },
@@ -332,7 +416,15 @@
     }
     for (const d of st.devices) {
       const li = el('li', { class: d.id === st.sel ? 'sel' : '', onclick: () => { st.sel = d.id; renderList(); renderDetail(); } });
-      if (d.kind === 'receiver') {
+      if (d.kind === 'receiver' && d.pi) {
+        const info = st.info[d.port];
+        const pills = [el('span', { class: 'pill ' + (st.netOffline[d.host] ? 'warn' : 'info') }, st.netOffline[d.host] ? 'offline' : 'WLAN')];
+        if (info && !info.saved) pills.push(el('span', { class: 'pill warn' }, 'ungespeichert'));
+        if (st.preview.has(d.port)) pills.push(el('span', { class: 'pill info' }, 'live'));
+        li.append(
+          el('div', { class: 'dname' }, 'Raspberry Pi · ' + d.host, ...pills),
+          el('div', { class: 'dsub' }, info ? info.name + ' · Adresse ' + info.addr + ' · ' + info.w + '×' + info.h + ' · ' + (info.frames || 0) + ' Bilder' : 'verbinde …'));
+      } else if (d.kind === 'receiver') {
         const info = st.info[d.port];
         const wall = wallFor(info);
         const pills = [];
@@ -450,6 +542,7 @@
     statusEl = null;
     const d = selected();
     if (d && d.kind === 'sender' && d.net) { renderSender(box, d); return; }
+    if (d && d.pi) { renderPi(box, d); return; }
     if (!A.NATIVE) {
       box.append(el('div', { class: 'card' }, el('h3', null, 'Mac-App benötigt'),
         el('p', null, 'Zum Erkennen, Einrichten und Aufspielen der Empfänger bitte die Mac-App „LED Pattern Studio“ verwenden. Die Verkabelung siehst du unten.')),
@@ -534,6 +627,7 @@
     const markDirty = () => { st.dirty[port] = true; updateStatusLine(); if (diagram) drawDiagram(diagram, e); };
     statusEl = el('span', { class: 'muted' });
     const direct = !!opts.direct;
+    const pi = !!opts.pi;
 
     const apply = async (save) => {
       let r = await command(port, setArgs(e));
@@ -587,9 +681,16 @@
       row('Helligkeit', bright, brightVal),
       row('Gamma', selectInput(e, 'gamma', [[18, '1,8'], [20, '2,0'], [22, '2,2 (Standard)'], [25, '2,5'], [28, '2,8']], markDirty)),
       row('Farbreihenfolge', selectInput(e, 'order', ORDERS.map((o, i) => [i, o]), markDirty), el('span', { class: 'muted' }, 'falls Rot und Blau vertauscht sind')),
-      row('Panel-Takt', selectInput(e, 'div', CLOCKS.filter(([v]) => debug || v < 16 || v === e.div), markDirty), el('span', { class: 'muted' }, 'langsamer bei Flackern / langen Kabeln')),
-      e.out === undefined || !debug ? null : row('Ausgabe', selectInput(e, 'out', [[0, 'Software (sicher)'], [1, 'PIO (schnell)']], markDirty), el('span', { class: 'muted' }, 'Software arbeitet wie der Handtest')),
-      direct ? null : row('UART-Baudrate', selectInput(e, 'baud', BAUDS.map((b) => [b, (b / 1e6) + ' MBaud']), markDirty), el('span', { class: 'muted' }, 'muss zum Sender passen')));
+      pi ? row('Adapter-Pinbelegung', (() => {
+        const sel = el('select', null, (info.mappings || ['regular']).map((m) => el('option', { value: m }, m + (m === 'regular' ? ' (Seengreat, Standard)' : ''))));
+        sel.value = e.mapping || 'regular';
+        sel.addEventListener('change', () => { e.mapping = sel.value; markDirty(); });
+        return sel;
+      })(), el('span', { class: 'muted' }, 'nur ändern, wenn nichts oder Unsinn erscheint')) : null,
+      pi ? row('GPIO-Verlangsamung', selectInput(e, 'div', [[1, '1'], [2, '2 (Standard Pi 2)'], [3, '3'], [4, '4 (langsam)']], markDirty), el('span', { class: 'muted' }, 'höher bei Flackern oder Bildfehlern'))
+        : row('Panel-Takt', selectInput(e, 'div', CLOCKS.filter(([v]) => debug || v < 16 || v === e.div), markDirty), el('span', { class: 'muted' }, 'langsamer bei Flackern / langen Kabeln')),
+      pi || e.out === undefined || !debug ? null : row('Ausgabe', selectInput(e, 'out', [[0, 'Software (sicher)'], [1, 'PIO (schnell)']], markDirty), el('span', { class: 'muted' }, 'Software arbeitet wie der Handtest')),
+      direct || pi ? null : row('UART-Baudrate', selectInput(e, 'baud', BAUDS.map((b) => [b, (b / 1e6) + ' MBaud']), markDirty), el('span', { class: 'muted' }, 'muss zum Sender passen')));
 
     const cardSave = el('div', { class: 'card' },
       el('div', { class: 'actions', style: 'margin-top:0;align-items:center' },
@@ -611,11 +712,11 @@
       opts.noPreview
         ? el('div', { class: 'muted', style: 'margin-top:12px;font-size:12px' }, opts.noPreview)
         : el('label', { class: 'inline', style: 'margin-top:12px;display:flex' }, live,
-          ' Live-Vorschau: das aktuelle Pattern ' + (direct ? 'per WLAN' : 'über USB') + ' auf dieser Wand zeigen'));
+          ' Live-Vorschau: das aktuelle Pattern ' + (direct || pi ? 'per WLAN' : 'über USB') + ' auf dieser Wand zeigen'));
 
     // Pin-Test (nur Empfänger): einzelne HUB75-Leitung fest auf High/Low, zum Nachmessen am Panel
     let cardPins = null;
-    if (!direct && debug) {
+    if (!direct && !pi && debug) {
       const PINS = [['R1', 2, 1], ['G1', 3, 2], ['B1', 4, 3], ['R2', 5, 5], ['G2', 6, 6], ['B2', 7, 7], ['A', 8, 9], ['B', 9, 10],
         ['C', 10, 11], ['D', 11, 12], ['E', 12, 8], ['CLK', 13, 13], ['LAT', 14, 14], ['OE', 15, 15]];
       const sel = el('select', null, PINS.map(([n, gp, hp]) => el('option', { value: gp }, n + ' – GP' + gp + ' – HUB75-Pin ' + hp)));
@@ -683,6 +784,15 @@
     for (const port of st.preview) {
       const info = st.info[port];
       if (!info) continue;
+      if (isPi(port)) {
+        // Raspberry Pi: Zeilenblöcke per UDP an Port 4210
+        if (!A.NATIVE) continue;
+        const wall = wallFor(info);
+        let buf = wall && wall.width === info.w && wall.height === info.h ? frames[wall.id] : null;
+        if (!buf) buf = cache['dev' + port] = R.renderPattern(pat, lb, info.w, info.h, cache['dev' + port]);
+        for (const pk of P.framePartPackets(buf, info.w, info.h)) A.nativePost('udp', { host: hostOf(port), port: info.udpPort || 4210, base64: R.bytesToBase64(pk) });
+        continue;
+      }
       if (isNet(port)) {
         // Pico 2W im Direktbetrieb: Zeilenblöcke per UDP
         if (!info.direct || !A.NATIVE) continue;
@@ -706,6 +816,54 @@
   // ---------------------------------------------------------------- Sender (Pico 2W)
 
   const senderEls = {};
+
+  // Raspberry Pi als Empfänger (per WLAN): gleiche Einstellungen wie beim Zero, Bilder per UDP
+  function renderPi(box, d) {
+    const port = d.port;
+    const info = st.info[port];
+    const remove = el('button', { class: 'danger', onclick: () => removePiHost(d.host) }, 'Aus der Liste entfernen');
+    if (!info) {
+      box.append(el('div', { class: 'card' }, el('h1', null, 'Raspberry Pi · ' + d.host),
+        el('p', null, st.netOffline[d.host] ? 'Keine Verbindung zu ' + d.host + '. Läuft der Pi im selben Netz und ist der Dienst „ledwall-pi“ installiert?' : 'Verbinde …'),
+        el('div', { class: 'actions' }, remove)), piSetupCard(true));
+      return;
+    }
+    const pc = panelCards(port, info, {
+      pi: true,
+      onApplied: (ed) => {
+        const wall = wallFor(info);
+        if (wall) { wall.address = ed.addr; wall.width = ed.w; wall.height = ed.h; A.changed(); }
+      },
+    });
+    const stats = el('div', { class: 'muted', id: 'piStats' }, piStatsText(info));
+    const cardHead = el('div', { class: 'card' },
+      el('h1', null, info.name, el('span', { class: 'pill info' }, 'Raspberry Pi'), st.netOffline[d.host] ? el('span', { class: 'pill warn' }, 'offline') : null),
+      el('div', { class: 'muted' }, d.host + ' · Dienst ' + info.ver + ' · Pinbelegung ' + info.mapping),
+      stats,
+      el('div', { class: 'actions' },
+        el('button', { onclick: () => checked(port, 'IDENT 5') }, 'Identifizieren'),
+        el('button', { onclick: () => checked(port, 'REBOOT') }, 'Dienst neu starten'),
+        remove));
+    const e = st.edit[port];
+    const markDirty = () => { st.dirty[port] = true; updateStatusLine(); };
+    const cardAddr = el('div', { class: 'card' }, el('h3', null, 'Adresse & Name'),
+      row('Adresse (1–254)', numInput(e, 'addr', 1, 254, markDirty), el('span', { class: 'muted' }, 'wie die Wand im Tab Raum')),
+      row('Name', (() => { const i = el('input', { type: 'text', maxlength: 23 }); i.value = e.name; i.addEventListener('input', () => { e.name = i.value; markDirty(); }); return i; })()));
+    box.append(cardHead, cardAddr, ...pc.cards, piSetupCard(false));
+    updateStatusLine();
+  }
+
+  function piSetupCard(open) {
+    const det = el('details', { class: 'card' }, el('summary', null, el('h3', { style: 'display:inline' }, 'Raspberry Pi einrichten')),
+      el('ol', { style: 'font-size:13px;line-height:1.6' },
+        el('li', null, 'Raspberry Pi OS (Lite reicht) auf die SD-Karte, SSH und Netzwerk einrichten. Der Pi 2 B hat kein WLAN: LAN-Kabel zum Router oder ein USB-WLAN-Stick, im selben Netz wie der Mac.'),
+        el('li', null, 'Seengreat-Adapter auf die Stiftleiste stecken, HUB75-Kabel an den Eingang des ersten Panels, Panels mit eigenem 5-V-Netzteil versorgen.'),
+        el('li', null, 'Auf dem Pi: ', el('code', null, 'git clone https://github.com/JohannesJulius/LEDWall.git && sudo LEDWall/pi/install.sh --hostname ledwall-pi')),
+        el('li', null, 'Danach zeigt die Wand „LEDWall Pi“ mit der IP-Adresse. Hier links „+ Raspberry Pi per WLAN verbinden“ und ledwall-pi.local (oder die IP) eingeben.')),
+      el('p', { class: 'muted', style: 'font-size:12px' }, 'Bilder kommen per UDP (Port 4210), Einstellungen per HTTP (Port 80). Details: docs/raspberry-pi.md im Repository.'));
+    if (open) det.open = true;
+    return det;
+  }
 
   function renderSender(box, d) {
     const port = d.port;
@@ -916,6 +1074,11 @@
     if (up && (up.state === 'starting' || up.state === 'sending')) return;
     send(d.port, 'INFO');
   }, 1000);
+  // Raspberry Pi: Zustand regelmäßig abfragen
+  setInterval(() => {
+    if (A.view() !== 'devices') return;
+    for (const h of st.piHosts) piSend('pi:' + h, 'INFO');
+  }, 2000);
   // WLAN-Geräte in der Liste aktuell halten
   setInterval(() => {
     if (A.view() !== 'devices' && A.view() !== 'lights') return;
@@ -967,6 +1130,7 @@
   document.getElementById('btnDevRescan').onclick = () => A.nativePost && A.NATIVE && A.nativePost('device', { action: 'state' });
   st.devices = netDevices();
   for (const h of st.netHosts) send('net:' + h, 'PATTERNS');
+  for (const h of st.piHosts) piSend('pi:' + h, 'INFO');
   renderList();
   renderDetail();
 })();

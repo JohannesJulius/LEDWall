@@ -1,0 +1,13 @@
+[Unit]
+Description=LEDWall Empfänger (HUB75 per rpi-rgb-led-matrix, Bilder per WLAN)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/ledwall-pi/ledwall_pi.py
+Restart=always
+RestartSec=2
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target
