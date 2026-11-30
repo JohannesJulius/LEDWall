@@ -37,6 +37,12 @@ jobs:
           ./firmware/receiver/test/run.sh
           ./firmware/sender/test/run.sh
 
+      - name: Tests (Raspberry Pi)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q numpy pillow
+          "$RUNNER_TEMP/venv/bin/python" pi/test_ledwall_pi.py
+
       - name: Empfänger bauen
         env:
           PICO_SDK_PATH: ${{ runner.temp }}/pico-sdk

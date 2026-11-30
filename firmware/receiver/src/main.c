@@ -48,6 +48,17 @@ static bool showing_ident;
 static bool got_frame;
 static int dma_ch;
 static uint32_t frames, last_frame_ms;
+// Diagnose: das zuletzt angenommene Bild (Quelle, Typ, Länge, CRC32 der Pixel, erste Bytes)
+static struct { uint8_t usb, type; uint16_t len; uint32_t crc; uint8_t head[24]; uint32_t count; } lastf;
+
+static uint32_t crc32_buf(const uint8_t *p, uint32_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
 static lw_parser_t uart_parser, usb_parser;
 
 // ---------------------------------------------------------------- Anzeige
@@ -104,6 +115,9 @@ static void on_packet(void *ctx, uint8_t addr, uint8_t type, const uint8_t *pl, 
         const uint32_t bpp = type == LW_FRAME_RGB888 ? 3 : 2;
         if (len != 1 + npix * bpp) return; // falsche Größe für diese Wand
         frames++;
+        lastf.usb = from_usb; lastf.type = type; lastf.len = len; lastf.count = frames;
+        memcpy(lastf.head, pl + 1, sizeof lastf.head);
+        lastf.crc = crc32_buf(pl + 1, len - 1);
         last_frame_ms = to_ms_since_boot(get_absolute_time());
         if (!got_frame) { got_frame = true; }
         if (overlay) return;
@@ -257,6 +271,13 @@ static void handle_line(char *line) {
                 printf("ERR PIN <2..15> <0|1> oder PIN OFF\n");
             }
         }
+    } else if (!strcmp(line, "LASTFRAME")) {
+        // Diagnose: zuletzt angenommenes Bild, zum Vergleich mit der Bank-Datei
+        printf("LASTFRAME {\"count\":%lu,\"usb\":%u,\"type\":%u,\"len\":%u,\"crc32\":\"%08lx\",\"head\":\"",
+               (unsigned long)lastf.count, lastf.usb, lastf.type, lastf.len, (unsigned long)lastf.crc);
+        for (unsigned i = 0; i < sizeof lastf.head; i++) printf("%02x", lastf.head[i]);
+        printf("\",\"uart_packets\":%lu,\"uart_crc_errors\":%lu,\"overflows\":%lu}\n",
+               (unsigned long)uart_parser.packets, (unsigned long)uart_parser.crc_errors, (unsigned long)uart_parser.overflows);
     } else if (!strcmp(line, "DUMP")) {
         // Diagnose: Zustand und Inhalt des angezeigten Bildpuffers
         const uint8_t *f = hub75_front();
