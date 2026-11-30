@@ -28,7 +28,8 @@ was die App schickt: Tab **Patterns** abspielen, beim Pi **Live-Vorschau** einsc
    sudo LEDWall/pi/install.sh --hostname ledwall-pi
    sudo reboot
    ```
-   Das Skript installiert die Bibliothek, den Dienst `ledwall-pi` (startet automatisch) und schaltet
+   Das Skript installiert die Bibliothek (braucht Raspberry Pi OS Bookworm oder neuer, Python ≥ 3.11),
+   den Dienst `ledwall-pi` (startet automatisch) und schaltet
    die Tonausgabe ab, weil sie die Bildwiederholung stört.
 5. Nach dem Start zeigt die Wand **„LEDWall Pi“** mit Adresse und IP. In der App: **Geräte →
    „+ Raspberry Pi per WLAN verbinden“** → `ledwall-pi.local` (oder die IP).

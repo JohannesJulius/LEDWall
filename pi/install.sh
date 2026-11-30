@@ -11,16 +11,21 @@ HOSTNAME_NEW=""
 
 echo "== Pakete"
 apt-get update -qq
-apt-get install -y -qq git build-essential python3-dev python3-pil python3-numpy cython3
+apt-get install -y -qq git build-essential cmake ninja-build python3-dev python3-pip python3-pil python3-numpy cython3
 
 echo "== rpi-rgb-led-matrix"
 LIB=/opt/rpi-rgb-led-matrix
-[ -d "$LIB/.git" ] || git clone --depth 1 https://github.com/hzeller/rpi-rgb-led-matrix.git "$LIB"
+if [ -d "$LIB/.git" ]; then git -C "$LIB" pull -q --ff-only || true
+else git clone --depth 1 https://github.com/hzeller/rpi-rgb-led-matrix.git "$LIB"; fi
 if ! python3 -c "import rgbmatrix" 2>/dev/null; then
-  make -C "$LIB/lib" -j"$(nproc)"
-  if ! make -C "$LIB" build-python install-python PYTHON="$(command -v python3)"; then
-    # neuere Fassungen der Bibliothek: Python-Bindung per pip
-    python3 -m pip install --break-system-packages "$LIB/bindings/python"
+  if [ -f "$LIB/pyproject.toml" ]; then
+    # aktuelle Fassung: Python-Bindung per pip aus dem Hauptordner (scikit-build, braucht Python ≥ 3.11)
+    python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
+      echo "Python $(python3 -V) ist zu alt für rpi-rgb-led-matrix. Bitte Raspberry Pi OS Bookworm (oder neuer) verwenden."; exit 1; }
+    python3 -m pip install --break-system-packages "$LIB"
+  else
+    # ältere Fassungen: Makefile-Ziele
+    make -C "$LIB" build-python install-python PYTHON="$(command -v python3)"
   fi
 fi
 python3 -c "import rgbmatrix; print('rgbmatrix ok')"
