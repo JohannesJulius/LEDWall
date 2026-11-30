@@ -779,6 +779,7 @@
   // ---------------------------------------------------------------- Live-Vorschau
 
   let lastPreview = 0;
+  const piBusy = {};
   const cache = {};
   A.onFrame((ts, lb) => {
     if (!st.preview.size || ts - lastPreview < 40) return; // ~25 fps
@@ -791,12 +792,16 @@
       const info = st.info[port];
       if (!info) continue;
       if (isPi(port)) {
-        // Raspberry Pi: Zeilenblöcke per UDP an Port 4210
-        if (!A.NATIVE) continue;
+        // Raspberry Pi: ganzes Bild (RGB565) per HTTP-POST
         const wall = wallFor(info);
         let buf = wall && wall.width === info.w && wall.height === info.h ? frames[wall.id] : null;
         if (!buf) buf = cache['dev' + port] = R.renderPattern(pat, lb, info.w, info.h, cache['dev' + port]);
-        for (const pk of P.framePartPackets(buf, info.w, info.h)) A.nativePost('udp', { host: hostOf(port), port: info.udpPort || 4210, base64: R.bytesToBase64(pk) });
+        // per HTTP (gleicher Weg wie die Einstellungen); ist das vorige Bild noch unterwegs, entfällt dieses
+        if (piBusy[port]) continue;
+        piBusy[port] = true;
+        const pk = P.frame(0xff, buf, 'rgb565', P.FLAG_SHOW);
+        fetch('http://' + hostOf(port) + '/api/frame', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: pk, cache: 'no-store' })
+          .catch(() => {}).finally(() => { piBusy[port] = false; });
         continue;
       }
       if (isNet(port)) {

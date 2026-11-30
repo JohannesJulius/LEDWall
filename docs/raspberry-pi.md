@@ -6,7 +6,7 @@ Vorübergehend übernimmt ein **Raspberry Pi 2 B** die Rolle des RP2040 Zero: Er
 steuert die bewährte Bibliothek [rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix) an.
 
 ```
-Mac: LED Pattern Studio ──WLAN (UDP 4210)──► Raspberry Pi 2 B ──Seengreat-Adapter──► 6 × 32×16-Panels (64 × 48)
+Mac: LED Pattern Studio ──WLAN (HTTP/UDP)──► Raspberry Pi 2 B ──Seengreat-Adapter──► 6 × 32×16-Panels (64 × 48)
                         ──HTTP (Port 80)───►  Einstellungen, Testbilder
 ```
 
@@ -36,7 +36,7 @@ was die App schickt: Tab **Patterns** abspielen, beim Pi **Live-Vorschau** einsc
 6. In der App die **Panel-Anordnung** einstellen (Vorlage, z. B. „6 × 32×16, Kette beginnt unten“),
    **Ausprobieren**, mit **Testbild → Panels** prüfen, **Auf Gerät speichern**.
 
-Aktualisieren: `cd LEDWall && git pull && sudo pi/install.sh`.
+Aktualisieren (nach App-Updates, die den Pi betreffen): `cd LEDWall && git pull && sudo pi/install.sh`.
 
 ## Pinbelegung
 
@@ -63,6 +63,8 @@ die **GPIO-Verlangsamung** erhöhen (Pi 2: 2, sonst 3 oder 4).
 - **UDP 4210:** dieselben Pakete wie beim Zero (`docs/protocol.md`), vor allem `FRAME_PART`
   (Zeilenblöcke, RGB565) und `SHOW`; außerdem `FRAME_RGB888/565`, `FILL`, `BRIGHTNESS`, `TEST`,
   `IDENT`, `BLACKOUT`. Pakete mit falscher Prüfsumme oder fremder Adresse werden verworfen.
+- **Live-Vorschau** der App: ganzes Bild (RGB565, `FRAME_RGB565` mit SHOW) per `POST /api/frame`, also
+  über denselben Weg wie die Einstellungen. UDP 4210 bleibt als Alternative.
 - **HTTP 80:** `GET /api/state` (Zustand wie `INFO` beim Zero), `GET /api/cmd?c=…` mit `SET k=v …`
   (gleiche Schlüssel wie beim Zero, dazu `mapping`), `SAVE`, `TEST n`, `IDENT s`, `BLACKOUT 0|1`,
   `BRIGHT n`, `DEFAULTS`, `REBOOT` (startet den Dienst neu).
