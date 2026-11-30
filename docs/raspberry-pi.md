@@ -10,9 +10,18 @@ Mac: LED Pattern Studio ──WLAN (HTTP/UDP)──► Raspberry Pi 2 B ──Se
                         ──HTTP (Port 80)───►  Einstellungen, Testbilder
 ```
 
-Langfristig soll der Pi auch die Aufgabe des Senders übernehmen. Im Moment spielt er nur ab,
-was die App schickt: Tab **Patterns** abspielen, beim Pi **Live-Vorschau** einschalten. Mit
-**Ableton Link** läuft die Vorschau im Takt.
+Der Pi kann auf zwei Arten Bilder zeigen:
+
+- **Patterns auf dem Pi** (wie früher beim Pico-2W-Sender): In der App beim Pi unter **Patterns &
+  Wiedergabe** auf **„Aktuelles Projekt auf den Pi laden“** klicken. Alle Patterns werden auf die
+  Referenz-BPM gerendert und als Bank auf den Pi übertragen. Er spielt sie danach **selbstständig**
+  im Takt ab, auch ohne Mac. In der App wählst du Pattern (zum nächsten Takt oder sofort), Tempo,
+  Tap, Sync, Play/Stop und automatisches Weiterschalten. Mit **Ableton Link** (Knopf „Link“ oben)
+  bekommt der Pi Tempo und Beat vom Mac. Der Pi erscheint auch im Tab **Licht**. Die Bank bleibt
+  nach einem Neustart erhalten (`/var/lib/ledwall-pi/bank.lwb`), eine Größenbeschränkung wie beim
+  Pico gibt es praktisch nicht.
+- **Live-Vorschau:** Die App schickt das gerade abgespielte Pattern Bild für Bild. Solange sie läuft,
+  hat sie Vorrang vor der Bank.
 
 ## Einrichten
 
@@ -65,6 +74,9 @@ die **GPIO-Verlangsamung** erhöhen (Pi 2: 2, sonst 3 oder 4).
   `IDENT`, `BLACKOUT`. Pakete mit falscher Prüfsumme oder fremder Adresse werden verworfen.
 - **Live-Vorschau** der App: ganzes Bild (RGB565, `FRAME_RGB565` mit SHOW) per `POST /api/frame`, also
   über denselben Weg wie die Einstellungen. UDP 4210 bleibt als Alternative.
+- **Bank:** `POST /api/upload?size=…&crc=…` mit der `.lwb` im Rumpf (Format: `docs/lwb-format.md`,
+  CRC-32 wird geprüft). Wiedergabe wie beim Pico: `BPM`, `TAP`, `SYNC`, `NUDGE`, `LINK <bpm> <beat>`,
+  `PATTERN n [now]`, `NEXT`, `PREV`, `PLAY`, `STOP`, `AUTO n`.
 - **HTTP 80:** `GET /api/state` (Zustand wie `INFO` beim Zero), `GET /api/cmd?c=…` mit `SET k=v …`
   (gleiche Schlüssel wie beim Zero, dazu `mapping`), `SAVE`, `TEST n`, `IDENT s`, `BLACKOUT 0|1`,
   `BRIGHT n`, `DEFAULTS`, `REBOOT` (startet den Dienst neu).

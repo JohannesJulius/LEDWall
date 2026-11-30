@@ -90,12 +90,13 @@
       st.netOffline[host] = false;
       if (!isInfo) { const reply = j.reply || 'OK'; onLine(port, reply.startsWith('OK') ? 'OK' : reply); }
       delete j.reply;
-      // Nur bei geänderten Einstellungen neu aufbauen; Zähler (Bilder, fps) still aktualisieren
-      const sig = JSON.stringify([j.name, j.addr, j.w, j.h, j.pw, j.ph, j.panels, j.order, j.bright, j.div, j.mapping, j.saved, j.test, j.ver]);
+      st.patterns[port] = j.patterns || [];
+      // Nur bei geänderten Einstellungen neu aufbauen; Zähler, Tempo und Pattern still aktualisieren
+      const sig = JSON.stringify([j.name, j.addr, j.w, j.h, j.pw, j.ph, j.panels, j.order, j.bright, j.div, j.mapping, j.saved, j.test, j.ver,
+        j.bank && [j.bank.ok, j.bank.size], (j.patterns || []).map((p) => p.name)]);
       if (st.info[port] && piSig[port] === sig && !wasOffline) {
         Object.assign(st.info[port], j);
-        const stat = document.getElementById('piStats');
-        if (stat && selected() && selected().port === port) stat.textContent = piStatsText(j);
+        if (selected() && selected().port === port) updatePiLive(port, j);
       } else {
         piSig[port] = sig;
         onLine(port, 'INFO ' + JSON.stringify(j));
@@ -109,7 +110,7 @@
       if (isInfo) st.netBusy[host] = false;
     }
   }
-  const piStatsText = (j) => (j.ip || '') + ' · ' + (j.frames || 0) + ' Bilder empfangen · ' + (j.fps || 0).toFixed(0) + ' fps' +
+  const piStatsText = (j) => (j.ip || '') + ' · ' + (j.bpm ? j.bpm.toFixed(1) + ' BPM · ' : '') + (j.frames || 0) + ' Live-Bilder · ' + (j.fps || 0).toFixed(0) + ' fps' +
     (j.crcErrors ? ' · ' + j.crcErrors + ' fehlerhafte Pakete' : '');
 
   function addPiHost() {
@@ -860,8 +861,101 @@
     const cardAddr = el('div', { class: 'card' }, el('h3', null, 'Adresse & Name'),
       row('Adresse (1–254)', numInput(e, 'addr', 1, 254, markDirty), el('span', { class: 'muted' }, 'wie die Wand im Tab Raum')),
       row('Name', (() => { const i = el('input', { type: 'text', maxlength: 23 }); i.value = e.name; i.addEventListener('input', () => { e.name = i.value; markDirty(); }); return i; })()));
-    box.append(cardHead, cardAddr, ...pc.cards, piSetupCard(false));
+    box.append(cardHead, piPlayCard(port, info), cardAddr, ...pc.cards, piSetupCard(false));
     updateStatusLine();
+    updatePiLive(port, info);
+  }
+
+  // Wiedergabe auf dem Pi: Bank hochladen, Pattern, Tempo, Play/Stop (wie beim Pico-2W-Sender)
+  const piUp = {};
+  function piPlayCard(port, info) {
+    const host = hostOf(port);
+    const pats = st.patterns[port] || [];
+    const bank = info.bank || { ok: false };
+    const opts = st.bankOpts = st.bankOpts || { fps: 25, format: 'rgb565' };
+    const fps = el('select', null, [15, 20, 25, 30, 40].map((v) => el('option', { value: v }, v + ' fps (bei Ref-BPM)')));
+    fps.value = String(opts.fps);
+    const fmt = el('select', null, el('option', { value: 'rgb565' }, 'RGB565 (halbe Größe)'), el('option', { value: 'rgb888' }, 'RGB888'));
+    fmt.value = opts.format;
+    const est = el('div', { class: 'muted', style: 'font-size:12px' });
+    const estimate = () => {
+      const geo = S.bankGeometry(A.project());
+      const L = R.bankLayout(A.project(), Object.assign({ refBpm: A.project().refBpm }, opts, geo));
+      est.textContent = A.project().patterns.length + ' Patterns · Leinwand ' + L.W + '×' + L.H + ' · ' + (L.total / 1048576).toFixed(2) + ' MB';
+    };
+    fps.addEventListener('change', () => { opts.fps = +fps.value; estimate(); });
+    fmt.addEventListener('change', () => { opts.format = fmt.value; estimate(); });
+    estimate();
+    const upBtn = el('button', { class: 'accent', id: 'piUpload' }, 'Aktuelles Projekt auf den Pi laden');
+    const upMsg = el('span', { class: 'muted', id: 'piUploadMsg' }, piUp[port] || '');
+    upBtn.onclick = () => {
+      let data;
+      try {
+        const geo = S.bankGeometry(A.project());
+        data = R.buildBank(A.project(), Object.assign({ refBpm: A.project().refBpm }, opts, geo));
+      } catch (err) { A.toast('Export fehlgeschlagen: ' + err.message); return; }
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', 'http://' + host + '/api/upload?size=' + data.length + '&crc=' + P.crc32(data));
+      xhr.setRequestHeader('Content-Type', 'text/plain'); // einfache Anfrage, kein CORS-Preflight
+      xhr.timeout = 300000;
+      const msg = (t) => { piUp[port] = t; const m = document.getElementById('piUploadMsg'); if (m) m.textContent = t; };
+      upBtn.disabled = true;
+      xhr.upload.onprogress = (ev) => msg('Lade hoch … ' + Math.round((ev.loaded / data.length) * 100) + ' %');
+      xhr.onload = () => {
+        let reply = 'ERR ungültige Antwort';
+        try { reply = JSON.parse(xhr.responseText).reply || reply; } catch (e) { /* bleibt */ }
+        msg(reply === 'OK' ? 'Bank hochgeladen' : 'Fehler: ' + reply.replace(/^ERR\s*/, ''));
+        A.toast(reply === 'OK' ? 'Bank auf dem Pi' : 'Upload fehlgeschlagen: ' + reply);
+        upBtn.disabled = false;
+        piSend(port, 'INFO');
+      };
+      xhr.onerror = xhr.ontimeout = () => { msg('Fehler: keine Verbindung zu ' + host); upBtn.disabled = false; };
+      msg('Lade hoch …');
+      xhr.send(data);
+    };
+
+    const now = el('input', { type: 'checkbox', id: 'piNow' });
+    const grid = el('div', { class: 'pat-grid', id: 'piGrid' }, pats.map((p, i) => el('button', {
+      'data-i': i, title: p.name + ' · ' + p.beats + ' Beats', onclick: () => checked(port, 'PATTERN ' + i + (now.checked ? ' now' : '')),
+    }, el('b', null, String(i + 1)), ' ', p.name)));
+    const bpm = el('input', { type: 'number', min: 20, max: 300, step: 0.1, id: 'piBpm', style: 'width:80px' });
+    bpm.value = (info.bpm || 120).toFixed(1);
+    bpm.addEventListener('change', () => checked(port, 'BPM ' + bpm.value));
+    const auto = el('select', null, [[0, 'aus'], [4, 'alle 4 Takte'], [8, 'alle 8 Takte'], [16, 'alle 16 Takte'], [32, 'alle 32 Takte']].map(([v, t]) => el('option', { value: v }, t)));
+    auto.value = String(info.auto || 0);
+    auto.addEventListener('change', () => checked(port, 'AUTO ' + auto.value));
+    return el('div', { class: 'card' }, el('h3', null, 'Patterns & Wiedergabe'),
+      el('div', { class: 'muted', style: 'margin-bottom:8px' }, bank.ok
+        ? 'Auf dem Pi: ' + bank.patterns + ' Patterns · ' + bank.w + '×' + bank.h + ' · Ref-BPM ' + bank.refBpm + ' · ' + (bank.size / 1048576).toFixed(2) + ' MB'
+        : 'Noch keine Bank auf dem Pi. Bis dahin zeigt er nur die Live-Vorschau und Testbilder.'),
+      row('Bildrate', fps), row('Format', fmt), est,
+      el('div', { class: 'actions' }, upBtn, upMsg),
+      pats.length ? el('div', null,
+        el('div', { class: 'actions' },
+          el('button', { id: 'piPlay', onclick: () => checked(port, st.info[port] && st.info[port].playing ? 'STOP' : 'PLAY') }, '▶ Play'),
+          el('label', { class: 'inline' }, 'BPM', bpm),
+          el('button', { onclick: () => checked(port, 'TAP') }, 'Tap'),
+          el('button', { onclick: () => checked(port, 'SYNC'), title: 'Jetzt ist die 1' }, 'Sync'),
+          el('label', { class: 'inline' }, 'Weiterschalten', auto),
+          el('label', { class: 'inline' }, now, 'sofort wechseln')),
+        el('div', { class: 'muted', id: 'piNowPlaying', style: 'margin:8px 0' }),
+        grid,
+        el('p', { class: 'muted', style: 'font-size:12px' }, 'Mit Ableton Link (Knopf „Link“ oben) bekommt der Pi Tempo und Beat vom Mac. Die Live-Vorschau hat Vorrang, solange sie läuft.'))
+        : null);
+  }
+
+  function updatePiLive(port, j) {
+    const stat = document.getElementById('piStats');
+    if (stat) stat.textContent = piStatsText(j);
+    const play = document.getElementById('piPlay');
+    if (play) play.textContent = j.playing ? '❚❚ Stop' : '▶ Play';
+    const bpm = document.getElementById('piBpm');
+    if (bpm && document.activeElement !== bpm && j.bpm) bpm.value = j.bpm.toFixed(1);
+    const np = document.getElementById('piNowPlaying');
+    if (np) np.textContent = (j.live ? 'Live-Vorschau läuft · ' : '') + (j.patternName ? 'Spielt: ' + j.patternName : '') +
+      (j.next >= 0 && st.patterns[port] && st.patterns[port][j.next] ? ' → ' + st.patterns[port][j.next].name : '') + (j.link ? ' · Ableton Link' : '');
+    const grid = document.getElementById('piGrid');
+    if (grid) for (const b of grid.children) { b.classList.toggle('on', +b.dataset.i === j.pattern); b.classList.toggle('next', +b.dataset.i === j.next); }
   }
 
   function piSetupCard(open) {
@@ -1102,13 +1196,13 @@
 
   // Für link.js: alle Pico 2W, die gerade erreichbar sind
   function senders() {
-    return st.devices.filter((d) => d.kind === 'sender' && st.info[d.port] && !(d.net && st.netOffline[d.host]));
+    return st.devices.filter((d) => (d.kind === 'sender' || d.pi) && st.info[d.port] && !((d.net || d.pi) && st.netOffline[d.host]));
   }
 
   // Taktmeldung ohne Antwort-Auswertung (zählt nicht als Befehl). Bei WLAN wird die Laufzeit gemessen.
   const netRtt = {};
   function sendQuiet(port, makeText) {
-    if (!isNet(port)) { A.nativePost('device', { action: 'send', port, text: makeText(0.004) }); return; }
+    if (!isNet(port) && !isPi(port)) { A.nativePost('device', { action: 'send', port, text: makeText(0.004) }); return; }
     const host = hostOf(port);
     const lat = (netRtt[host] || 40) / 2000;
     const t0 = performance.now();
@@ -1118,11 +1212,11 @@
   }
 
   // Für lights.js: alle Pico 2W (auch gerade nicht erreichbare WLAN-Sender)
-  function allSenders() { return st.devices.filter((d) => d.kind === 'sender'); }
+  function allSenders() { return st.devices.filter((d) => d.kind === 'sender' || d.pi); }
 
   window.LEDDevices = {
     onDevices, onLine, onFlash, onUpload, senders, sendQuiet, state: st,
-    allSenders, send, addNetHost, removeNetHost, isOffline: (d) => !!(d.net && st.netOffline[d.host]),
+    allSenders, send, addNetHost, removeNetHost, isOffline: (d) => !!((d.net || d.pi) && st.netOffline[d.host]),
     info: (port) => st.info[port],
     patterns: (port) => st.patterns[port] || [],
     select: (id) => { st.sel = id; renderList(); renderDetail(); },
