@@ -138,10 +138,10 @@
     e.active = pick('active');
     e.idle = pick('idle');
     E.bw.push(e);
-    const host = s.net ? s.host : 'USB';
+    const host = s.net || s.pi ? s.host : 'USB';
     return el('div', { class: 'light-dev' },
       el('div', { class: 'light-dev-head' },
-        el('b', null, 'Pico 2W'), el('span', { class: 'muted' }, ' · ' + host), e.pill,
+        el('b', null, s.pi ? 'Raspberry Pi' : 'Pico 2W'), el('span', { class: 'muted' }, ' · ' + host), e.pill,
         el('span', { class: 'spacer' }),
         el('button', { onclick: () => { A.setView('devices'); d.select(s.id); } }, 'Bank & Einstellungen …'),
         s.net ? el('button', { class: 'danger', onclick: () => { d.removeNetHost(s.host); render(); } }, 'Entfernen') : null),

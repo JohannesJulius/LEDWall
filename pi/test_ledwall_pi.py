@@ -4,6 +4,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 tmp = tempfile.mkdtemp()
 os.environ['LEDWALL_PI_CONFIG'] = os.path.join(tmp, 'config.json')
 os.environ['LEDWALL_PI_RUNTIME'] = os.path.join(tmp, 'run.json')
+os.environ['LEDWALL_PI_BANK'] = os.path.join(tmp, 'bank.lwb')
+os.environ['LEDWALL_PI_PLAYER'] = os.path.join(tmp, 'player.json')
 import numpy as np
 import ledwall_pi as L
 
@@ -82,6 +84,82 @@ def test_idle_and_test_images():
         assert img.shape == (cfg['h'], cfg['w'], 3)
     rx = L.Receiver(cfg, saved, FakeOut)
     assert rx.current_image().shape == (cfg['h'], cfg['w'], 3)
+
+
+def make_bank(W=64, H=48, fpb=4, colors=((255, 0, 0), (0, 0, 255)), loop=4):
+    """Kleine RGB888-Bank wie R.buildBank: je Pattern eine Farbe, Bild k hat Grün = k."""
+    import struct
+    count = len(colors)
+    fb = W * H * 3
+    frames = loop * fpb
+    total = 32 + 32 * count + count * frames * fb
+    d = bytearray(total)
+    d[0:4] = b'LWB1'
+    struct.pack_into('<HHHBBH', d, 4, W, H, 1200, fpb, 0, count)
+    struct.pack_into('<III', d, 16, 32, 0, total)
+    off = 32 + 32 * count
+    for i, (r, g, b) in enumerate(colors):
+        e = 32 + 32 * i
+        name = ('P%d' % i).encode()
+        d[e:e + len(name)] = name
+        struct.pack_into('<HHII', d, e + 20, loop, 1, frames, off)
+        for k in range(frames):
+            d[off:off + fb] = bytes([r, k, b]) * (W * H)
+            off += fb
+    return bytes(d)
+
+
+def test_bank_upload_and_playback():
+    import zlib
+    cfg, saved = L.load_config()
+    rx = L.Receiver(cfg, saved, FakeOut)
+    data = make_bank()
+    assert rx.upload(data, zlib.crc32(data) + 1) == 'ERR Prüfsumme'
+    assert rx.upload(data, zlib.crc32(data)) == 'OK'
+    st = rx.state()
+    assert st['bank']['ok'] and st['bank']['patterns'] == 2 and st['patterns'][1]['name'] == 'P1'
+    # Takt festlegen: Beat 1,5 bei 4 Bildern pro Beat -> Bild 6
+    rx.command('STOP')
+    rx.player.beat0 = 1.5
+    img = rx.bank_image()
+    assert tuple(img[10, 10]) == (255, 6, 0), img[10, 10]
+    # sofortiger Wechsel auf Pattern 2 (blau)
+    assert rx.command('PATTERN 1 now') == 'OK'
+    assert tuple(rx.bank_image()[0, 0]) == (0, 6, 255)
+    # Wechsel zum nächsten Takt
+    assert rx.command('PATTERN 0') == 'OK' and rx.player.next == 0
+    rx.player.beat0 = 4.25
+    assert tuple(rx.bank_image()[0, 0]) == (255, 1, 0) and rx.player.pattern == 0
+    # Ableton Link übernimmt Tempo und Beat
+    assert rx.command('LINK 128 33.0') == 'OK'
+    assert rx.player.playing and abs(rx.player.bpm - 128) < 1e-9 and rx.state()['link']
+    assert rx.command('BPM 500').startswith('ERR') and rx.command('BPM 140') == 'OK'
+    # Bank bleibt nach Neustart erhalten
+    rx2 = L.Receiver(cfg, saved, FakeOut)
+    assert rx2.bank is not None and len(rx2.bank.patterns) == 2
+    # Live-Vorschau hat Vorrang vor der Bank
+    W, H = cfg['w'], cfg['h']
+    rx2.on_datagram(L.packet(0xFF, L.FRAME_RGB888, bytes([L.FLAG_SHOW]) + bytes([1, 2, 3]) * (W * H)))
+    assert tuple(rx2.current_image()[0, 0]) == (1, 2, 3)
+
+
+def test_bank_wall_region():
+    # Leinwand 128x48, Wand zeigt die rechte Hälfte (Region in 1/16 Pixel)
+    import struct
+    data = bytearray(make_bank(W=128, H=48, colors=((10, 0, 0),), loop=1, fpb=1))
+    fb = 128 * 48 * 3
+    off = 32 + 32
+    for y in range(48):
+        for x in range(64, 128):
+            o = off + (y * 128 + x) * 3
+            data[o:o + 3] = bytes([0, 0, 200])
+    setup = len(data)
+    data += b'LWS1' + struct.pack('<HBB', 1, 1, 0) + bytes([1, 0]) + struct.pack('<HHHHHH', 64, 48, 64 * 16, 0, 64 * 16, 48 * 16) + bytes(18)
+    struct.pack_into('<II', data, 20, setup, len(data))
+    b = L.Bank(bytes(data))
+    sy, sx, valid = b.sampler(1, 64, 48)
+    img = b.frame(0, 0)[sy, sx]
+    assert valid.all() and tuple(img[0, 0]) == (0, 0, 200) and tuple(img[47, 63]) == (0, 0, 200)
 
 
 if __name__ == '__main__':
