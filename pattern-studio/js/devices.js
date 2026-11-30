@@ -333,6 +333,11 @@
       } catch (e) { /* unvollständige Zeile */ }
       return;
     }
+    if (line.startsWith('LASTFRAME ')) {
+      st.signals[port] = 'Letztes empfangenes Bild:\n' + line.slice(10);
+      if (st.sigEl[port]) st.sigEl[port].textContent = st.signals[port];
+      return;
+    }
     if (line.startsWith('DUMP ')) {
       st.signals[port] = 'Bildspeicher (Testbild Weiß):\n' + line.slice(5);
       if (st.sigEl[port]) st.sigEl[port].textContent = st.signals[port];
@@ -742,7 +747,8 @@
         el('p', { class: 'muted', style: 'font-size:12px' }, 'Signale prüfen: Der Empfänger zählt 50 ms lang, wie oft jede Leitung im normalen Betrieb wechselt (vorher „Beenden“, damit die Bildausgabe läuft). 0 = Leitung steht still.'),
         el('div', { class: 'actions', style: 'margin-top:0' },
           el('button', { onclick: () => { send(port, 'PIN OFF'); send(port, 'TEST 5'); setTimeout(() => send(port, 'SIGNALS'), 300); } }, 'Signale prüfen'),
-          el('button', { onclick: () => { send(port, 'PIN OFF'); send(port, 'TEST 5'); setTimeout(() => send(port, 'DUMP'), 300); } }, 'Bildspeicher prüfen')),
+          el('button', { onclick: () => { send(port, 'PIN OFF'); send(port, 'TEST 5'); setTimeout(() => send(port, 'DUMP'), 300); } }, 'Bildspeicher prüfen'),
+          el('button', { title: 'Zuletzt empfangenes Bild vom Sender: Prüfsumme und erste Bytes', onclick: () => send(port, 'LASTFRAME') }, 'Letztes Bild prüfen')),
         sigOut);
     }
 
