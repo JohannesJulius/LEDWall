@@ -1,88 +1,101 @@
-# Raspberry Pi als Empfänger (per WLAN)
+# Raspberry Pi als Sender (mit DMX und Licht-Brücke)
 
-Vorübergehend übernimmt ein **Raspberry Pi 2 B** die Rolle des RP2040 Zero: Er bekommt die Bilder
-**per WLAN direkt vom LED Pattern Studio** auf dem Mac und steuert die HUB75-Panels über ein
-**Seengreat RGB Matrix Adapter Board für den Raspberry Pi** (40-polige Stiftleiste). Die Panels
-steuert die bewährte Bibliothek [rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix) an.
+Der **Raspberry Pi 2 B** übernimmt die Rolle des Pico 2W: Er hält die Pattern-Bank, bestimmt Tempo und
+Beat und schickt jeder Wand über **UART** ihr Bild. Die Wände haben wie früher einen **RP2040 Zero**
+als Empfänger. Zusätzlich steuert der Pi:
+
+- ein **DMX-Universum** über einen USB-DMX-Adapter (Szenen und bis zu 20 Regler aus der App),
+- auf Wunsch die **Licht-Brücke** (Relais-Rig und HUB75-Wand 128 × 96 per UDP, wie bisher die Mac-App).
 
 ```
-Mac: LED Pattern Studio ──WLAN (HTTP/UDP)──► Raspberry Pi 2 B ──Seengreat-Adapter──► 6 × 32×16-Panels (64 × 48)
-                        ──HTTP (Port 80)───►  Einstellungen, Testbilder
+Mac: LED Pattern Studio ──WLAN/LAN──► Raspberry Pi 2 B ──UART (GPIO14)──► RP2040 Zero ─► Wand 64 × 48
+                                        │                 └──────────────► weitere Zeros (gleiche Leitung)
+                                        ├──USB──► DMX-Adapter ──► DMX-Geräte (512 Kanäle)
+                                        └──UDP──► Relais-Rig, HUB75-Wand (Licht-Brücke)
+Handy ──► http://ledwall-pi.local  (Webseite: Patterns, Tempo, DMX, Relais)
 ```
 
-Der Pi kann auf zwei Arten Bilder zeigen:
+## Anschluss
 
-- **Patterns auf dem Pi** (wie früher beim Pico-2W-Sender): In der App beim Pi unter **Patterns &
-  Wiedergabe** auf **„Aktuelles Projekt auf den Pi laden“** klicken. Alle Patterns werden auf die
-  Referenz-BPM gerendert und als Bank auf den Pi übertragen. Er spielt sie danach **selbstständig**
-  im Takt ab, auch ohne Mac. In der App wählst du Pattern (zum nächsten Takt oder sofort), Tempo,
-  Tap, Sync, Play/Stop und automatisches Weiterschalten. Mit **Ableton Link** (Knopf „Link“ oben)
-  bekommt der Pi Tempo und Beat vom Mac. Der Pi erscheint auch im Tab **Licht**. Die Bank bleibt
-  nach einem Neustart erhalten (`/var/lib/ledwall-pi/bank.lwb`), eine Größenbeschränkung wie beim
-  Pico gibt es praktisch nicht.
-- **Live-Vorschau:** Die App schickt das gerade abgespielte Pattern Bild für Bild. Solange sie läuft,
-  hat sie Vorrang vor der Bank.
+| Raspberry Pi | | RP2040 Zero (Empfänger) |
+|---|---|---|
+| **Pin 8** (GPIO14, TXD) | → | **GP1** (RX) |
+| **Pin 6** (GND) | ↔ | **GND** |
+
+Beide arbeiten mit 3,3 V. Mehrere Zeros hängen an derselben Leitung (Adressen im Tab Raum). Standard
+sind 2 MBaud, wie beim Pico-Sender; Pi und Zeros müssen gleich eingestellt sein.
+
+**DMX:** USB-DMX-Adapter an einen USB-Port. Erkannt werden **Enttec DMX USB Pro** (und kompatible
+„Pro“-Adapter) sowie einfache **FTDI-Adapter („Open DMX USB“)**. Der Dienst findet sie automatisch.
 
 ## Einrichten
 
-1. **Raspberry Pi OS** (Lite reicht) mit dem Raspberry Pi Imager auf die SD-Karte schreiben, dabei
-   SSH, Benutzer und Netzwerk einstellen.
-2. **Netzwerk:** Der Pi 2 B hat kein eingebautes WLAN. Entweder ein **LAN-Kabel zum Router** oder ein
-   **USB-WLAN-Stick**. Der Mac muss im selben Netz sein.
-3. **Adapter** auf die Stiftleiste stecken, das HUB75-Kabel an den **Eingang** des ersten Panels,
-   die Panels über ihr eigenes 5-V-Netzteil versorgen.
-4. Auf dem Pi (per SSH):
+1. Raspberry Pi OS (Lite reicht, **Bookworm oder neuer**) mit dem Raspberry Pi Imager auf die SD-Karte,
+   SSH und Netzwerk einstellen. Der Pi 2 B hat kein eingebautes WLAN: LAN-Kabel oder USB-WLAN-Stick.
+2. Auf dem Pi:
    ```bash
    git clone https://github.com/JohannesJulius/LEDWall.git
    sudo LEDWall/pi/install.sh --hostname ledwall-pi
    sudo reboot
    ```
-   Das Skript installiert die Bibliothek (braucht Raspberry Pi OS Bookworm oder neuer, Python ≥ 3.11),
-   den Dienst `ledwall-pi` (startet automatisch) und schaltet
-   die Tonausgabe ab, weil sie die Bildwiederholung stört.
-5. Nach dem Start zeigt die Wand **„LEDWall Pi“** mit Adresse und IP. In der App: **Geräte →
-   „+ Raspberry Pi per WLAN verbinden“** → `ledwall-pi.local` (oder die IP).
-6. In der App die **Panel-Anordnung** einstellen (Vorlage, z. B. „6 × 32×16, Kette beginnt unten“),
-   **Ausprobieren**, mit **Testbild → Panels** prüfen, **Auf Gerät speichern**.
+   Das Skript richtet den Dienst `ledwall-pi` ein, schaltet die serielle Schnittstelle frei (Login-Konsole
+   darauf aus) und installiert die Webseite. Aktualisieren: `cd LEDWall && git pull && sudo pi/install.sh`.
+3. In der App: **Geräte → „+ Raspberry Pi per WLAN verbinden“** → `ledwall-pi.local`.
+4. **Patterns & Wiedergabe → „Aktuelles Projekt auf den Pi laden“.** Die Bank enthält auch das Raum-Setup
+   (Adressen, Ausschnitte). Danach spielt der Pi selbstständig ab, auch ohne Mac.
 
-Aktualisieren (nach App-Updates, die den Pi betreffen): `cd LEDWall && git pull && sudo pi/install.sh`.
+## Steuern
 
-## Pinbelegung
+- **App, Tab Geräte → Raspberry Pi:** Pattern (zum nächsten Takt oder sofort), BPM, Tap, Sync, Play/Stop,
+  Weiterschalten; unter **Ausgang** Baudrate, Helligkeit der Wände, Testbilder und Identifizieren
+  (werden an die Zeros weitergegeben), Blackout.
+- **Ableton Link:** Knopf „Link“ oben in der App – der Pi bekommt Tempo, Beat und Start/Stop vom Mac.
+- **Webseite:** `http://ledwall-pi.local` auf dem Handy – Wiedergabe, DMX-Szenen und -Regler, Relais.
+- **Tab Licht:** Der Pi erscheint wie früher der Pico 2W (aktives/Idle-Pattern je nach Play/Stop).
 
-Der Dienst nutzt standardmäßig die Belegung **`regular`** von rpi-rgb-led-matrix. Diese verwenden die
-Seengreat-Adapter für den Raspberry Pi:
+## DMX
 
-| HUB75 | Raspberry Pi (GPIO / Pin) | | HUB75 | Raspberry Pi (GPIO / Pin) |
-|---|---|---|---|---|
-| R1 | GPIO 11 / Pin 23 | | A | GPIO 22 / Pin 15 |
-| G1 | GPIO 27 / Pin 13 | | B | GPIO 23 / Pin 16 |
-| B1 | GPIO 7 / Pin 26 | | C | GPIO 24 / Pin 18 |
-| R2 | GPIO 8 / Pin 24 | | D | GPIO 25 / Pin 22 (bei 1/8-Scan unbenutzt) |
-| G2 | GPIO 9 / Pin 21 | | CLK | GPIO 17 / Pin 11 |
-| B2 | GPIO 10 / Pin 19 | | LAT / STB | GPIO 4 / Pin 7 |
-| GND | GND | | OE | GPIO 18 / Pin 12 |
+Im Tab **DMX** der App:
 
-Erscheint gar nichts oder nur Unsinn, in der App unter **Darstellung & Anschluss → Adapter-Pinbelegung**
-eine andere Belegung probieren (`adafruit-hat`, `adafruit-hat-pwm`, …). Bei Flackern oder Bildfehlern
-die **GPIO-Verlangsamung** erhöhen (Pi 2: 2, sonst 3 oder 4).
+- **Kanäle** anlegen, einzeln oder als Gerät (Dimmer, RGB, RGBW, Dimmer + RGB …).
+- **Szenen**: Wert je Kanal und Überblendzeit. „Auf dem Pi zeigen“ schaltet sie sofort.
+- **Regler** (bis 20): Name, Kanäle (z. B. `1, 5, 9-12`) und Modus
+  - **Max (HTP):** hebt die Kanäle mindestens auf den Reglerwert (Dimmer),
+  - **Setzen:** überschreibt die Kanäle,
+  - **Master:** dimmt die Kanäle anteilig.
+- **„Auf den Pi laden“** überträgt alles; mit „beim Bearbeiten sofort live“ sieht man jede Änderung direkt.
+- **Live:** Szenen, „Szene aus“, DMX-Blackout und die Regler – auch auf der Webseite des Pi.
+
+Die Daten liegen im Projekt (`.ledproj.json`) und auf dem Pi in `/var/lib/ledwall-pi/dmx.json`.
+Der Pi sendet das Universum ca. 30-mal pro Sekunde.
+
+## Licht-Brücke auf dem Pi
+
+Im Tab **Licht** unter **Sendet** wählst du **Mac** oder **Raspberry Pi**:
+
+- **Raspberry Pi:** Der Pi schickt die Nachricht an Relais-Rig und HUB75-Wand selbst (gleiches Format,
+  gleiche Glättung, Tempo-Faktor und Pattern-Auswahl wie in der App). Sein Takt kommt von Ableton Link
+  über den Mac oder – ohne Mac – von seinem eigenen Tempo/Tap. Der Mac pausiert solange.
+- **Ist der Pi nicht erreichbar, sendet der Mac automatisch wieder selbst.** Die Relais hängen also nicht
+  vom Pi ab. Es sendet immer nur einer.
+
+## Panels direkt am Pi (wie vorher)
+
+Unter **Ausgang → Ausgabe** lässt sich der Pi wieder auf **„Panels direkt am Pi (Adapter)“** stellen
+(Seengreat-Adapter, rpi-rgb-led-matrix, Belegung `regular`). Dann erscheinen die Panel-Einstellungen.
 
 ## Technik
 
-- Programm: `pi/ledwall_pi.py` (Python 3, numpy, Pillow, rgbmatrix), Dienst: `pi/ledwall-pi.service`
-- **UDP 4210:** dieselben Pakete wie beim Zero (`docs/protocol.md`), vor allem `FRAME_PART`
-  (Zeilenblöcke, RGB565) und `SHOW`; außerdem `FRAME_RGB888/565`, `FILL`, `BRIGHTNESS`, `TEST`,
-  `IDENT`, `BLACKOUT`. Pakete mit falscher Prüfsumme oder fremder Adresse werden verworfen.
-- **Live-Vorschau** der App: ganzes Bild (RGB565, `FRAME_RGB565` mit SHOW) per `POST /api/frame`, also
-  über denselben Weg wie die Einstellungen. UDP 4210 bleibt als Alternative.
-- **Bank:** `POST /api/upload?size=…&crc=…` mit der `.lwb` im Rumpf (Format: `docs/lwb-format.md`,
-  CRC-32 wird geprüft). Wiedergabe wie beim Pico: `BPM`, `TAP`, `SYNC`, `NUDGE`, `LINK <bpm> <beat>`,
-  `PATTERN n [now]`, `NEXT`, `PREV`, `PLAY`, `STOP`, `AUTO n`.
-- **HTTP 80:** `GET /api/state` (Zustand wie `INFO` beim Zero), `GET /api/cmd?c=…` mit `SET k=v …`
-  (gleiche Schlüssel wie beim Zero, dazu `mapping`), `SAVE`, `TEST n`, `IDENT s`, `BLACKOUT 0|1`,
-  `BRIGHT n`, `DEFAULTS`, `REBOOT` (startet den Dienst neu).
-- Einstellungen: `/etc/ledwall-pi/config.json` (gespeichert), `/run/ledwall-pi.json` (ausprobiert).
-  Ändern sich Panelgröße, Anzahl Panels, Farbreihenfolge, Pinbelegung oder Verlangsamung, startet
-  sich der Dienst kurz neu.
-- Kommen 5 s lang keine Bilder, zeigt die Wand wieder „LEDWall Pi“ mit der IP.
-- Tests ohne Pi: `python3 pi/test_ledwall_pi.py`
-- Protokoll auf dem Pi: `journalctl -u ledwall-pi -f`
+- Programm `pi/ledwall_pi.py` (Python 3, numpy, pyserial, Pillow), Webseite `pi/web/index.html`,
+  Dienst `pi/ledwall-pi.service`, Tests `python3 pi/test_ledwall_pi.py`
+- **UART:** LEDWall-Pakete wie beim Pico-Sender (`docs/protocol.md`): eine Wand mit ganzer Leinwand →
+  ein Paket an alle (`0xFF`), sonst je Wand ihr Ausschnitt an ihre Adresse; danach `SHOW`. Die Sendezeit
+  wird beim Beat vorweggenommen. Live-Vorschau aus der App geht als RGB565 an alle.
+- **HTTP (Port 80):** `GET /api/state`, `GET /api/cmd?c=…`, `POST /api/upload` (Bank), `POST /api/frame`
+  (Live-Vorschau), `GET/POST /api/dmx`, `GET/POST /api/bridge`, `GET /` (Webseite).
+- **Befehle:** `BPM`, `TAP`, `SYNC`, `NUDGE`, `LINK <bpm> <beat> [playing]`, `PATTERN n [now]`, `NEXT`, `PREV`,
+  `PLAY`, `STOP`, `AUTO n`, `BRIGHT`, `BLACKOUT`, `TEST`, `IDENT`, `SET k=v …` (u. a. `output=uart|hub75`,
+  `baud`, `dmx_type=auto|enttec-pro|open-dmx|off`), `SAVE`, `SCENE n|OFF`, `FADER i v|off`, `DMXBLACKOUT 0|1`,
+  `BRIDGE enabled=… multiplier=… relayActive=… …`
+- Dateien: `/etc/ledwall-pi/config.json`, `/var/lib/ledwall-pi/{bank.lwb,player.json,dmx.json,bridge.json}`
+- Protokoll: `journalctl -u ledwall-pi -f`

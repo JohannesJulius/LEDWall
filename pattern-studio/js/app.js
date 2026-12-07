@@ -1196,6 +1196,7 @@
     $('devicesView').hidden = v !== 'devices';
     $('roomView').hidden = v !== 'room';
     $('lightsView').hidden = v !== 'lights';
+    $('dmxView').hidden = v !== 'dmx';
     for (const h of viewHooks) h(v);
     if (v === 'patterns') resizePreview();
   }

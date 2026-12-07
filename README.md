@@ -64,12 +64,12 @@ dann unter **Actions → Lauf → Artifacts**. Lokal auf dem Mac geht es mit
 | [`pattern-studio/`](pattern-studio/) | Editor zum Erstellen von Patterns mit Live-Vorschau und BPM-Vorschau (Web-Oberfläche) |
 | [`mac-app/`](mac-app/) | Mac-App um den Editor (Swift + WebKit) mit eingebautem Updater, Build-Skript |
 | [`release-notes/`](release-notes/) | Beschreibungen der einzelnen Versionen |
-| [`pi/`](pi/) | Empfänger für den Raspberry Pi (Python, rpi-rgb-led-matrix), Installationsskript |
+| [`pi/`](pi/) | Sender für den Raspberry Pi (Python): Bank, UART, DMX, Licht-Brücke, Webseite, Installationsskript |
 | [`firmware/receiver/`](firmware/receiver/) | Empfänger-Firmware für den RP2040 Zero (C, Pico SDK), wird in die App eingebettet |
 | [`firmware/sender/`](firmware/sender/) | Sender-Firmware für den Pico 2W (C, Pico SDK, WLAN + Weboberfläche) |
 | [`firmware/common/`](firmware/common/) | Gemeinsamer Protokoll-Code |
 | [`docs/sender.md`](docs/sender.md) | Anschlüsse, Bedienung und Ablauf des Senders |
-| [`docs/raspberry-pi.md`](docs/raspberry-pi.md) | Raspberry Pi als Empfänger per WLAN (Seengreat-Adapter, Einrichtung, Pinbelegung) |
+| [`docs/raspberry-pi.md`](docs/raspberry-pi.md) | Raspberry Pi als Sender: UART zu den Zeros, DMX, Licht-Brücke, Webseite |
 | [`docs/set-november.md`](docs/set-november.md) | Patterns zur Playlist „Set November“ und welcher Track zu welchem Pattern passt |
 | [`docs/lights.md`](docs/lights.md) | Tab „Licht“: 64×48-Wand, Relais-Rig und HUB75-Wand per WLAN, UDP-Format |
 | [`docs/ableton-link.md`](docs/ableton-link.md) | Tempo und Beat von Ableton Link über Carabiner |

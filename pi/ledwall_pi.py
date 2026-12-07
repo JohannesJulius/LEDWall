@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """
-LEDWall-Empfänger für den Raspberry Pi (vorübergehend statt RP2040 Zero).
+LEDWall auf dem Raspberry Pi: Sender (wie früher der Pico 2W) mit DMX.
 
-Empfängt Bilder per WLAN direkt vom LED Pattern Studio auf dem Mac und steuert die HUB75-Panels
-über ein Adapterboard (z. B. Seengreat RGB Matrix Adapter Board) mit der Bibliothek
-rpi-rgb-led-matrix (github.com/hzeller/rpi-rgb-led-matrix).
+Ausgabe (Einstellung „output“):
+  uart   Sender: spielt die Pattern-Bank ab und schickt die Bilder über UART (GPIO14 / Pin 8)
+         an die RP2040-Zero-Empfänger der Wände, wie der Pico-2W-Sender (Standard).
+  hub75  Panels direkt am Pi über ein Adapterboard (Seengreat) mit rpi-rgb-led-matrix.
+DMX: ein Universum über einen USB-DMX-Adapter (Enttec DMX USB Pro oder FTDI „Open DMX“). Szenen
+und bis zu 20 Regler kommen aus der App (POST /api/dmx), live gesteuert per App oder Webseite.
 
   UDP 4210   LEDWall-Pakete (FRAME_PART, FRAME_RGB888/565, SHOW, FILL, BRIGHTNESS, TEST, IDENT, BLACKOUT)
   HTTP 80    GET /api/state            Zustand als JSON (wie INFO beim Zero, dazu Wiedergabe und Bank)
              POST /api/frame           Live-Vorschau: LEDWall-Pakete im Rumpf (wie per UDP)
              POST /api/upload?size=&crc=   Pattern-Bank (.lwb) hochladen, CRC-32 wird geprüft
+             GET/POST /api/dmx         DMX-Setup (Kanäle, Szenen, Regler) lesen / setzen
+             GET /                     Webseite zum Steuern (Handy)
+  DMX-Befehle: SCENE n|OFF, FADER i v, DMXBLACKOUT 0|1
+             GET/POST /api/bridge      Licht-Brücke (Relais-Rig + HUB75-Wand per UDP, wie in der Mac-App)
+  Licht-Brücke: BRIDGE enabled=1 multiplier=2 relayActive=3 …; LINK <bpm> <beat> [playing]
   Wiedergabe wie beim Pico-2W-Sender: BPM, TAP, SYNC, NUDGE, LINK <bpm> <beat>, PATTERN n [now],
   NEXT, PREV, PLAY, STOP, AUTO n. Die Live-Vorschau hat Vorrang, solange Bilder kommen.
              GET /api/cmd?c=<befehl>   SET k=v …, SAVE, TEST n, IDENT s, BLACKOUT 0|1, DEFAULTS, REBOOT
@@ -32,12 +40,16 @@ from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 
-VERSION = '1.2.0'
+VERSION = '2.0.0'
 CONFIG_PATH = os.environ.get('LEDWALL_PI_CONFIG', '/etc/ledwall-pi/config.json')
 RUNTIME_PATH = os.environ.get('LEDWALL_PI_RUNTIME', '/run/ledwall-pi.json')
 BANK_PATH = os.environ.get('LEDWALL_PI_BANK', '/var/lib/ledwall-pi/bank.lwb')
 PLAYER_PATH = os.environ.get('LEDWALL_PI_PLAYER', '/var/lib/ledwall-pi/player.json')
 BANK_MAX = 256 * 1024 * 1024
+DMX_PATH = os.environ.get('LEDWALL_PI_DMX', '/var/lib/ledwall-pi/dmx.json')
+BRIDGE_PATH = os.environ.get('LEDWALL_PI_BRIDGE', '/var/lib/ledwall-pi/bridge.json')
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
+MAX_FADERS = 20
 
 SYNC0, SYNC1, ADDR_ALL = 0xA5, 0x5A, 0xFF
 FRAME_RGB888, FRAME_RGB565, SHOW, FILL, BRIGHTNESS, TEST, IDENT, BLACKOUT, FRAME_PART = 1, 2, 3, 4, 5, 6, 7, 8, 9
@@ -46,7 +58,7 @@ TEST_OFF, TEST_COLORS, TEST_GRADIENT, TEST_PANELS, TEST_GRID, TEST_WHITE = range
 ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR']
 MAPPINGS = ['regular', 'adafruit-hat', 'adafruit-hat-pwm', 'regular-pi1', 'classic', 'classic-pi1']
 # Felder, deren Änderung eine neue Einrichtung der Panels braucht (Dienst startet neu)
-HW_KEYS = ('pw', 'ph', 'order', 'mapping', 'div', 'pwm_bits', 'multiplexing', 'row_addr', 'no_hw_pulse')
+HW_KEYS = ('output', 'baud', 'uart_device', 'pw', 'ph', 'order', 'mapping', 'div', 'pwm_bits', 'multiplexing', 'row_addr', 'no_hw_pulse')
 
 
 def default_config():
@@ -57,6 +69,8 @@ def default_config():
         'order': 0, 'bright': 255, 'gamma': 22,
         'mapping': 'regular', 'div': 2, 'pwm_bits': 11, 'multiplexing': 0, 'row_addr': 0, 'no_hw_pulse': False,
         'udp_port': 4210, 'http_port': 80,
+        'output': 'uart', 'uart_device': '/dev/serial0', 'baud': 2000000,
+        'dmx_type': 'auto', 'dmx_device': 'auto', 'dmx_fps': 30,
     }
 
 
@@ -217,6 +231,217 @@ def info_image(cfg, text_lines):
     return np.array(img, dtype=np.uint8)
 
 
+# ---------------------------------------------------------------- DMX
+
+def normalize_dmx(setup):
+    """DMX-Setup aus der App prüfen: Kanäle (Namen), Szenen (Werte, Überblendzeit), Regler."""
+    setup = setup if isinstance(setup, dict) else {}
+    chans = []
+    for c in setup.get('channels', [])[:512]:
+        ch = int(c.get('ch', 0))
+        if 1 <= ch <= 512:
+            chans.append({'ch': ch, 'name': str(c.get('name', ''))[:32]})
+    scenes = []
+    for sc in setup.get('scenes', [])[:128]:
+        vals = {}
+        for k, v in (sc.get('values') or {}).items():
+            ch = int(k)
+            if 1 <= ch <= 512:
+                vals[str(ch)] = max(0, min(255, int(v)))
+        scenes.append({'name': str(sc.get('name', ''))[:32], 'fade': max(0.0, min(60.0, float(sc.get('fade', 0)))), 'values': vals})
+    faders = []
+    for f in setup.get('faders', [])[:MAX_FADERS]:
+        chs = [int(x) for x in f.get('channels', []) if 1 <= int(x) <= 512][:64]
+        mode = f.get('mode', 'max')
+        faders.append({'name': str(f.get('name', ''))[:32], 'channels': chs, 'mode': mode if mode in ('max', 'set', 'master') else 'max'})
+    return {'channels': chans, 'scenes': scenes, 'faders': faders}
+
+
+class Dmx:
+    """Ein DMX-Universum: aktive Szene (mit Überblendung), Regler, Blackout."""
+    def __init__(self, setup=None):
+        self.setup = normalize_dmx(setup)
+        self.scene = -1
+        self.base = np.zeros(512, dtype=np.float32)      # Ausgangspunkt der Überblendung
+        self.target = np.zeros(512, dtype=np.float32)
+        self.t0 = 0.0
+        self.fade = 0.0
+        self.faders = [None] * MAX_FADERS                 # None = nicht angefasst
+        self.blackout = False
+        self.lock = threading.Lock()
+
+    def set_setup(self, setup):
+        with self.lock:
+            self.setup = normalize_dmx(setup)
+            if self.scene >= len(self.setup['scenes']):
+                self.scene = -1
+            self.faders = [None] * MAX_FADERS
+            if self.scene >= 0:
+                self.target = self._scene_values(self.scene)
+
+    def _scene_values(self, i):
+        v = np.zeros(512, dtype=np.float32)
+        if 0 <= i < len(self.setup['scenes']):
+            for k, val in self.setup['scenes'][i]['values'].items():
+                v[int(k) - 1] = val
+        return v
+
+    def _scene_now(self, now):
+        if self.fade <= 0:
+            return self.target
+        k = min(1.0, max(0.0, (now - self.t0) / self.fade))
+        return self.base + (self.target - self.base) * k
+
+    def select(self, i, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self.base = self._scene_now(now).copy()
+            if i is None or not 0 <= i < len(self.setup['scenes']):
+                self.scene, self.target = -1, np.zeros(512, dtype=np.float32)
+                self.fade = 1.0
+            else:
+                self.scene, self.target = i, self._scene_values(i)
+                self.fade = self.setup['scenes'][i]['fade']
+            self.t0 = now
+
+    def set_fader(self, i, v):
+        if 0 <= i < MAX_FADERS:
+            self.faders[i] = None if v is None else max(0, min(255, int(v)))
+
+    def output(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            out = self._scene_now(now).copy()
+            masters = []
+            for i, f in enumerate(self.setup['faders']):
+                v = self.faders[i]
+                if v is None or not f['channels']:
+                    continue
+                idx = [c - 1 for c in f['channels']]
+                if f['mode'] == 'max':
+                    out[idx] = np.maximum(out[idx], v)
+                elif f['mode'] == 'set':
+                    out[idx] = v
+                else:
+                    masters.append((idx, v / 255.0))
+            for idx, k in masters:
+                out[idx] *= k
+            if self.blackout:
+                out[:] = 0
+        return np.clip(out + 0.5, 0, 255).astype(np.uint8)
+
+    def state(self):
+        return {'scene': self.scene, 'faders': [0 if v is None else v for v in self.faders[:len(self.setup['faders'])]],
+                'blackout': self.blackout}
+
+
+def find_dmx_device(kind, device):
+    """(Typ, Gerätedatei) des USB-DMX-Adapters; bei 'auto' anhand der Namen unter /dev/serial/by-id."""
+    if device != 'auto':
+        return (kind if kind != 'auto' else 'open-dmx'), device
+    try:
+        names = sorted(os.listdir('/dev/serial/by-id'))
+    except OSError:
+        names = []
+    for n in names:
+        up = n.upper()
+        if 'ENTTEC' in up or 'DMX_USB_PRO' in up:
+            return (kind if kind != 'auto' else 'enttec-pro'), '/dev/serial/by-id/' + n
+    for n in names:
+        if 'FTDI' in n.upper() or 'FT232' in n.upper():
+            return (kind if kind != 'auto' else 'open-dmx'), '/dev/serial/by-id/' + n
+    return None, None
+
+
+def enttec_pro_packet(data):
+    """Enttec DMX USB Pro: Label 6 (DMX senden), Startcode 0 + 512 Kanäle."""
+    body = b'\x00' + bytes(data)
+    return bytes([0x7E, 6, len(body) & 0xFF, len(body) >> 8]) + body + b'\xE7'
+
+
+class DmxPort:
+    def __init__(self, kind, device, serial_module=None):
+        self.kind, self.device = kind, device
+        ser = serial_module
+        if ser is None:
+            import serial as ser
+        if kind == 'enttec-pro':
+            self.ser = ser.Serial(device, 57600, timeout=0, write_timeout=1)
+        else:
+            self.ser = ser.Serial(device, 250000, bytesize=8, parity='N', stopbits=2, timeout=0, write_timeout=1)
+
+    def send(self, data):
+        if self.kind == 'enttec-pro':
+            self.ser.write(enttec_pro_packet(data))
+        else:
+            # Open DMX (FTDI): Break ≥ 88 µs, Mark-after-Break, dann Startcode + 512 Kanäle
+            self.ser.break_condition = True
+            time.sleep(0.0002)
+            self.ser.break_condition = False
+            time.sleep(0.00002)
+            self.ser.write(b'\x00' + bytes(data))
+            self.ser.flush()
+
+    def close(self):
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- Licht-Brücke (Relais-Rig, HUB75-Wand)
+
+class BeatSmoother:
+    """Exakte Portierung von BeatSmoother aus LightBridge.swift (DJ Light Bridge)."""
+    JITTER = 0.05
+
+    def __init__(self):
+        self.anchor_beat, self.anchor_time, self.anchor_bpm = 0.0, None, 0.0
+
+    def smoothed(self, raw_bpm, raw_beat, playing, now):
+        if not playing or self.anchor_time is None:
+            self.anchor_beat, self.anchor_time, self.anchor_bpm = raw_beat, now, raw_bpm
+            return raw_beat
+        predicted = self.anchor_beat + (now - self.anchor_time) * (self.anchor_bpm / 60.0)
+        if abs(raw_beat - predicted) > self.JITTER:
+            self.anchor_beat, self.anchor_time, self.anchor_bpm = raw_beat, now, raw_bpm
+            return raw_beat
+        self.anchor_bpm = raw_bpm
+        return predicted
+
+
+def bridge_message(bpm, beat, playing, mult, apat, ipat, wapat, wipat):
+    sb, sbeat = bpm * mult, beat * mult
+    return 'BPM=%.2f,BEAT=%.4f,PHASE=%.4f,PLAYING=%d,APAT=%d,IPAT=%d,WAPAT=%d,WIPAT=%d' % (
+        sb, sbeat, sbeat % 4.0, 1 if playing else 0, apat, ipat, wapat, wipat)
+
+
+def normalize_bridge(b):
+    b = b if isinstance(b, dict) else {}
+    out = {'enabled': bool(b.get('enabled', False)),
+           'multiplier': int(b.get('multiplier', 1)) if int(b.get('multiplier', 1)) in (1, 2, 4, 8) else 1}
+    for k, d in (('relayActive', 1), ('relayIdle', 5), ('wallActive', 1), ('wallIdle', 5)):
+        v = int(b.get(k, d))
+        out[k] = v if 1 <= v <= 16 else d
+    dests = []
+    for x in b.get('destinations', [])[:32]:
+        host = str(x.get('host', '')).strip()
+        port = int(x.get('port', 5005))
+        if host and 1 <= port <= 65535:
+            dests.append({'id': str(x.get('id', host)), 'kind': 'wall' if x.get('kind') == 'wall' else 'relay',
+                          'name': str(x.get('name', host))[:32], 'host': host, 'port': port})
+    out['destinations'] = dests
+    return out
+
+
+def encode565(img):
+    """uint8-RGB (…, 3) -> RGB565 Little Endian (bytes)."""
+    r = img[..., 0].astype(np.uint16)
+    g = img[..., 1].astype(np.uint16)
+    b = img[..., 2].astype(np.uint16)
+    return (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)).astype('<u2').tobytes()
+
+
 # ---------------------------------------------------------------- Pattern-Bank (.lwb, siehe docs/lwb-format.md)
 
 class Bank:
@@ -262,6 +487,34 @@ class Bank:
         p = self.patterns[pattern]
         lb = beat % p['beats']
         return int(math.floor(lb * self.fpb)) % p['frames']
+
+    def raw_frame(self, pattern, index):
+        o = self.patterns[pattern]['offset'] + index * self.fb
+        return bytes(self.data[o:o + self.fb])
+
+    def broadcast(self):
+        """Jede Wand zeigt genau die ganze Leinwand -> ein Paket an alle (wie im Pico-Sender)."""
+        return all(w['w'] == self.w and w['h'] == self.h and not w['rx'] and not w['ry'] and
+                   w['rw'] == self.w * 16 and w['rh'] == self.h * 16 for w in self.walls)
+
+    def wall_raw(self, pattern, index, wall):
+        """Ausschnitt einer Wand im Format der Bank (bytes), wie bank_sample_wall."""
+        key = ('s', wall['addr'], wall['w'], wall['h'], wall['rx'], wall['ry'], wall['rw'], wall['rh'])
+        smp = self.__dict__.setdefault('_samplers', {})
+        if key not in smp:
+            W, H = wall['w'], wall['h']
+            ys = (wall['ry'] + ((2 * np.arange(H) + 1) * wall['rh']) // (2 * H)) >> 4
+            xs = (wall['rx'] + ((2 * np.arange(W) + 1) * wall['rw']) // (2 * W)) >> 4
+            sy = np.repeat(ys[:, None], W, axis=1)
+            sx = np.repeat(xs[None, :], H, axis=0)
+            valid = (sy >= 0) & (sy < self.h) & (sx >= 0) & (sx < self.w)
+            smp[key] = (np.where(valid, sy, 0), np.where(valid, sx, 0), valid)
+        sy, sx, valid = smp[key]
+        o = self.patterns[pattern]['offset'] + index * self.fb
+        raw = np.frombuffer(self.data[o:o + self.fb], dtype=np.uint8).reshape(self.h, self.w, self.bpp)
+        out = raw[sy, sx]
+        out[~valid] = 0
+        return out.tobytes()
 
     def frame(self, pattern, index):
         o = self.patterns[pattern]['offset'] + index * self.fb
@@ -408,10 +661,23 @@ class Output:
         self.off = self.matrix.SwapOnVSync(self.off)
 
 
-# ---------------------------------------------------------------- Empfänger
+class UartLink:
+    """Serielle Schnittstelle zu den Empfängern (GPIO14 = TXD, Pin 8)."""
+    def __init__(self, cfg):
+        import serial
+        self.ser = serial.Serial(cfg['uart_device'], int(cfg['baud']), timeout=0, write_timeout=2)
+
+    def write(self, data):
+        self.ser.write(data)
+
+    def drain(self):
+        self.ser.flush()
+
+
+# ---------------------------------------------------------------- Sender / Empfänger
 
 class Receiver:
-    def __init__(self, cfg, saved, output_factory=Output):
+    def __init__(self, cfg, saved, output_factory=Output, uart_factory=UartLink):
         self.cfg = cfg
         self.saved = saved
         self.lock = threading.Lock()
@@ -437,7 +703,178 @@ class Receiver:
         self.last_key = None
         self.load_player()
         self.load_bank_file()
-        self.out = output_factory(cfg)
+        self.dmx = Dmx(read_json(DMX_PATH))
+        self.bridge = normalize_bridge(read_json(BRIDGE_PATH))
+        self.bridge_status = {}
+        self.bridge_msg = ''
+        self.link_playing = True
+        self.dmx_port = None
+        self.dmx_status = 'aus'
+        self.sender = cfg.get('output', 'uart') == 'uart'
+        self.uart = None
+        self.uart_err = ''
+        self.uart_factory = uart_factory
+        self.ctrl = []                 # Steuerpakete an die Empfänger (UART)
+        self.sent = 0
+        self.tx_time = 0.03
+        self.out = None if self.sender else output_factory(cfg)
+        if self.sender:
+            self.open_uart()
+            self.queue_ctrl(BRIGHTNESS, bytes([cfg['bright']]))
+
+    # -- UART (Sender) ------------------------------------------------------
+    def open_uart(self):
+        try:
+            self.uart = self.uart_factory(self.cfg)
+            self.uart_err = ''
+        except Exception as e:  # z. B. /dev/serial0 fehlt -> später erneut versuchen
+            self.uart, self.uart_err = None, str(e)
+
+    def queue_ctrl(self, typ, payload=b''):
+        with self.lock:
+            self.ctrl.append(packet(ADDR_ALL, typ, payload))
+
+    def set_brightness(self, b):
+        self.cfg['bright'] = b
+        if self.sender:
+            self.queue_ctrl(BRIGHTNESS, bytes([b]))
+        elif self.out:
+            self.out.brightness(b)
+
+    def build_frame_packets(self, now_mono):
+        """Pakete für das aktuelle Bild (oder None, wenn sich nichts geändert hat)."""
+        live = self.shown is not None and time.time() - self.last_frame < 1.5
+        if live:
+            key = ('live', self.frames)
+            if key == self.last_key:
+                return None
+            self.last_key = key
+            with self.lock:
+                img = self.shown.copy()
+            return [packet(ADDR_ALL, FRAME_RGB565, bytes([0]) + encode565(img)), packet(ADDR_ALL, SHOW)]
+        b = self.bank
+        if not b:
+            return None
+        pl = self.player
+        if pl.update(len(b.patterns), now_mono):
+            self.save_player()
+        fi = b.frame_index(pl.pattern, pl.beat(now_mono + self.tx_time))  # Sendezeit vorwegnehmen
+        key = (pl.pattern, fi)
+        if key == self.last_key and now_mono - self.last_sent < 0.5:
+            return None
+        self.last_key = key
+        typ = FRAME_RGB888 if b.bpp == 3 else FRAME_RGB565
+        if b.broadcast():
+            pk = [packet(ADDR_ALL, typ, bytes([0]) + b.raw_frame(pl.pattern, fi))]
+        else:
+            pk = [packet(w['addr'], typ, bytes([0]) + b.wall_raw(pl.pattern, fi, w)) for w in b.walls]
+        pk.append(packet(ADDR_ALL, SHOW))
+        return pk
+
+    def sender_loop(self, stop):
+        self.last_sent = 0.0
+        retry = 0.0
+        while not stop.is_set():
+            now = time.monotonic()
+            if self.uart is None:
+                if now > retry:
+                    self.open_uart()
+                    retry = now + 3
+                time.sleep(0.1)
+                continue
+            try:
+                with self.lock:
+                    ctrl, self.ctrl = self.ctrl, []
+                for c in ctrl:
+                    self.uart.write(c)
+                if self.blackout:
+                    time.sleep(0.02)
+                    continue
+                pk = self.build_frame_packets(now)
+                if pk is None:
+                    time.sleep(0.003)
+                    continue
+                t0 = time.monotonic()
+                for x in pk:
+                    self.uart.write(x)
+                self.uart.drain()
+                self.tx_time = self.tx_time * 0.8 + 0.2 * (time.monotonic() - t0)
+                self.last_sent = time.monotonic()
+                self.sent += 1
+            except Exception as e:
+                self.uart, self.uart_err = None, str(e)
+                retry = time.monotonic() + 3
+
+    # -- Licht-Brücke --------------------------------------------------------
+    def bridge_playing(self):
+        if time.monotonic() < self.player.link_until:
+            return self.link_playing
+        return self.player.playing
+
+    def bridge_tick(self, smoother, now):
+        b = self.bridge
+        pl = self.player
+        playing = self.bridge_playing()
+        beat = smoother.smoothed(pl.bpm, pl.beat(now), playing, now)
+        self.bridge_msg = bridge_message(pl.bpm, beat, playing, b['multiplier'],
+                                         b['relayActive'], b['relayIdle'], b['wallActive'], b['wallIdle'])
+        return self.bridge_msg.encode()
+
+    def bridge_loop(self, stop, sock=None):
+        sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        smoother = BeatSmoother()
+        addrs = {}       # Host -> (IP, Zeit der Auflösung)
+        while not stop.is_set():
+            t0 = time.monotonic()
+            if not self.bridge['enabled'] or not self.bridge['destinations']:
+                time.sleep(0.2)
+                continue
+            data = self.bridge_tick(smoother, t0)
+            for d in self.bridge['destinations']:
+                try:
+                    ip, at = addrs.get(d['host'], (None, 0))
+                    if ip is None or t0 - at > 30:
+                        ip = socket.gethostbyname(d['host'])
+                        addrs[d['host']] = (ip, t0)
+                    sock.sendto(data, (ip, d['port']))
+                    self.bridge_status[d['id']] = 'ok'
+                except OSError as e:
+                    addrs.pop(d['host'], None)
+                    self.bridge_status[d['id']] = str(e)
+            time.sleep(max(0.0, 1 / 30 - (time.monotonic() - t0)))
+
+    def set_bridge(self, b):
+        self.bridge = normalize_bridge(b)
+        self.bridge_status = {}
+        write_json(BRIDGE_PATH, self.bridge)
+
+    # -- DMX ----------------------------------------------------------------
+    def dmx_loop(self, stop, port_factory=DmxPort):
+        retry = 0.0
+        while not stop.is_set():
+            t0 = time.monotonic()
+            if self.cfg.get('dmx_type') == 'off':
+                self.dmx_status = 'aus'
+                time.sleep(0.5)
+                continue
+            if self.dmx_port is None and t0 > retry:
+                kind, dev = find_dmx_device(self.cfg.get('dmx_type', 'auto'), self.cfg.get('dmx_device', 'auto'))
+                retry = t0 + 3
+                if dev:
+                    try:
+                        self.dmx_port = port_factory(kind, dev)
+                        self.dmx_status = kind + ' · ' + dev
+                    except Exception as e:
+                        self.dmx_status = 'Fehler: ' + str(e)
+                else:
+                    self.dmx_status = 'kein USB-DMX-Adapter gefunden'
+            if self.dmx_port is not None:
+                try:
+                    self.dmx_port.send(self.dmx.output())
+                except Exception as e:
+                    self.dmx_port.close()
+                    self.dmx_port, self.dmx_status = None, 'Fehler: ' + str(e)
+            time.sleep(max(0.0, 1.0 / max(1, int(self.cfg.get('dmx_fps', 30))) - (time.monotonic() - t0)))
 
     # -- Bank & Wiedergabe --------------------------------------------------
     def set_bank(self, data):
@@ -545,8 +982,7 @@ class Receiver:
             if pl[0] & FLAG_SHOW:
                 self.present()
         elif typ == BRIGHTNESS and pl:
-            self.cfg['bright'] = pl[0]
-            self.out.brightness(pl[0])
+            self.set_brightness(pl[0])
         elif typ == TEST and pl:
             self.test = pl[0] if pl[0] < 6 else 0
             self.dirty.set()
@@ -624,7 +1060,7 @@ class Receiver:
             'fw': 'ledwall-rx', 'kind': 'pi', 'ver': VERSION, 'uid': socket.gethostname(), 'board': 'raspberry-pi',
             'addr': c['addr'], 'name': c['name'], 'w': c['w'], 'h': c['h'], 'pw': c['pw'], 'ph': c['ph'],
             'panels': c['panels'], 'order': c['order'], 'bright': c['bright'], 'gamma': c['gamma'], 'div': c['div'],
-            'baud': 0, 'mapping': c['mapping'], 'mappings': MAPPINGS, 'ip': local_ip(), 'udpPort': c['udp_port'],
+            'baud': c.get('baud', 2000000), 'mapping': c['mapping'], 'mappings': MAPPINGS, 'ip': local_ip(), 'udpPort': c['udp_port'],
             'saved': c == self.saved, 'test': self.test, 'frames': self.frames, 'packets': self.packets,
             'crcErrors': self.crc_errors, 'fps': round(self.fps, 1), 'uptime': int(time.time() - self.started),
             'bpm': round(self.player.bpm, 2), 'beat': round(self.player.beat(), 3), 'playing': self.player.playing,
@@ -637,6 +1073,13 @@ class Receiver:
                      'refBpm': self.bank.ref_bpm if self.bank else 0, 'fpb': self.bank.fpb if self.bank else 0,
                      'walls': len(self.bank.walls) if self.bank else 0, 'size': self.bank_size, 'max': BANK_MAX},
             'patterns': [{'name': p['name'], 'beats': p['beats']} for p in self.bank.patterns] if self.bank else [],
+            'output': self.cfg.get('output', 'uart'), 'sender': self.sender, 'uartOk': self.uart is not None,
+            'uartError': self.uart_err, 'sent': self.sent,
+            'bridge': dict(self.bridge, running=bool(self.bridge['enabled'] and self.bridge['destinations']),
+                           message=self.bridge_msg, status=self.bridge_status),
+            'dmx': dict(self.dmx.state(), port=self.dmx_status, ok=self.dmx_port is not None,
+                        scenes=[sc['name'] for sc in self.dmx.setup['scenes']],
+                        faderNames=[f['name'] for f in self.dmx.setup['faders']]),
         }
 
     def command(self, line):
@@ -664,7 +1107,7 @@ class Receiver:
                 if self.canvas.shape[:2] != (self.cfg['h'], self.cfg['w']):
                     self.canvas = np.zeros((self.cfg['h'], self.cfg['w'], 3), dtype=np.uint8)
                     self.shown = None
-            self.out.brightness(self.cfg['bright'])
+            self.set_brightness(self.cfg['bright'])
             self.dirty.set()
             return 'OK'
         if cmd == 'SAVE':
@@ -685,25 +1128,71 @@ class Receiver:
             except ValueError:
                 m = 0
             self.test = m if 0 <= m < 6 else 0
+            if self.sender:
+                self.queue_ctrl(TEST, bytes([self.test]))
             self.dirty.set()
             return 'OK'
         if cmd == 'IDENT':
             try:
-                self.ident(int(arg or 5))
+                secs = int(arg or 5)
             except ValueError:
-                self.ident(5)
+                secs = 5
+            self.ident(secs)
+            if self.sender:
+                self.queue_ctrl(IDENT, bytes([max(1, min(60, secs))]))
             return 'OK'
         if cmd == 'BLACKOUT':
             self.blackout = arg.strip() not in ('', '0')
+            if self.sender:
+                self.last_key = None
+                if self.blackout:
+                    self.queue_ctrl(BLACKOUT)
             self.dirty.set()
+            return 'OK'
+        if cmd == 'SCENE':
+            a = arg.strip().upper()
+            if a in ('OFF', '-1', ''):
+                self.dmx.select(None)
+                return 'OK'
+            try:
+                i = int(a)
+            except ValueError:
+                return 'ERR SCENE <n>|OFF'
+            if not 0 <= i < len(self.dmx.setup['scenes']):
+                return 'ERR keine Szene ' + str(i)
+            self.dmx.select(i)
+            return 'OK'
+        if cmd == 'FADER':
+            try:
+                i, v = arg.split()[:2]
+                self.dmx.set_fader(int(i), None if v.lower() == 'off' else int(v))
+            except ValueError:
+                return 'ERR FADER <i> <0..255|off>'
+            return 'OK'
+        if cmd == 'BRIDGE':
+            b = dict(self.bridge)
+            for tok in arg.split():
+                k, _, v = tok.partition('=')
+                if k == 'enabled':
+                    b['enabled'] = v not in ('0', 'false', '')
+                elif k in ('multiplier', 'relayActive', 'relayIdle', 'wallActive', 'wallIdle'):
+                    try:
+                        b[k] = int(v)
+                    except ValueError:
+                        return 'ERR Zahl erwartet bei ' + k
+                else:
+                    return 'ERR unbekannter Schlüssel ' + k
+            self.set_bridge(b)
+            return 'OK'
+        if cmd == 'DMXBLACKOUT':
+            self.dmx.blackout = arg.strip() not in ('', '0')
             return 'OK'
         if cmd == 'BRIGHT':
             try:
                 b = max(0, min(255, int(arg)))
             except ValueError:
                 return 'ERR BRIGHT 0..255'
-            self.cfg['bright'] = b
-            self.out.brightness(b)
+            self.set_brightness(b)
             return 'OK'
         pl, count = self.player, len(self.bank.patterns) if self.bank else 0
         if cmd == 'BPM':
@@ -717,11 +1206,13 @@ class Receiver:
             self.save_player()
             return 'OK'
         if cmd == 'LINK':
+            parts = arg.split()
             try:
-                bpm, beat = (float(x) for x in arg.split()[:2])
-            except ValueError:
-                return 'ERR LINK <bpm> <beat>'
+                bpm, beat = float(parts[0]), float(parts[1])
+            except (ValueError, IndexError):
+                return 'ERR LINK <bpm> <beat> [playing]'
             pl.link(bpm, beat)
+            self.link_playing = len(parts) < 3 or parts[2] not in ('0', 'false')
             return 'OK'
         if cmd in ('TAP', 'SYNC'):
             pl.tap() if cmd == 'TAP' else pl.sync()
@@ -782,7 +1273,13 @@ def apply_settings(cfg, args):
                 t['mapping'] = v
             elif k == 'no_hw_pulse':
                 t['no_hw_pulse'] = v not in ('0', 'false', '')
-            elif k in ('baud', 'out'):
+            elif k == 'baud':
+                t['baud'] = int(v)
+            elif k == 'output':
+                t['output'] = v
+            elif k in ('dmx_type', 'dmx_device'):
+                t[k] = v
+            elif k == 'out':
                 pass  # nur beim Zero
             else:
                 return None, 'unbekannter Schlüssel ' + k
@@ -794,6 +1291,12 @@ def apply_settings(cfg, args):
         return None, 'w/h 1..256'
     if t['pw'] < 8 or t['ph'] < 8 or not t['panels'] or len(t['panels']) > 16:
         return None, 'Panels ungültig'
+    if t.get('output', 'uart') not in ('uart', 'hub75'):
+        return None, 'output: uart oder hub75'
+    if not 9600 <= int(t.get('baud', 2000000)) <= 4000000:
+        return None, 'baud 9600..4000000'
+    if t.get('dmx_type', 'auto') not in ('auto', 'enttec-pro', 'open-dmx', 'off'):
+        return None, 'dmx_type: auto, enttec-pro, open-dmx, off'
     if t['mapping'] not in MAPPINGS:
         return None, 'mapping: ' + ', '.join(MAPPINGS)
     if not 0 <= t['div'] <= 5:
@@ -879,6 +1382,20 @@ def make_http(rx):
             if u.path == '/api/frame' and body:
                 rx.on_datagram(body)
                 self._send({'ok': True, 'frames': rx.frames})
+            elif u.path == '/api/dmx':
+                try:
+                    setup = json.loads(body.decode('utf-8'))
+                    rx.dmx.set_setup(setup)
+                    write_json(DMX_PATH, rx.dmx.setup)
+                    self._send({'reply': 'OK', 'dmx': rx.dmx.setup})
+                except (ValueError, TypeError, AttributeError) as e:
+                    self._send({'reply': 'ERR ' + str(e)})
+            elif u.path == '/api/bridge':
+                try:
+                    rx.set_bridge(json.loads(body.decode('utf-8')))
+                    self._send({'reply': 'OK', 'bridge': rx.bridge})
+                except (ValueError, TypeError, AttributeError) as e:
+                    self._send({'reply': 'ERR ' + str(e)})
             elif u.path == '/api/upload':
                 q = parse_qs(u.query)
                 try:
@@ -893,6 +1410,21 @@ def make_http(rx):
             u = urlparse(self.path)
             if u.path == '/api/state':
                 self._send(rx.state())
+            elif u.path == '/api/dmx':
+                self._send(dict(rx.dmx.setup, live=rx.dmx.state()))
+            elif u.path == '/api/bridge':
+                self._send(dict(rx.bridge, message=rx.bridge_msg, status=rx.bridge_status))
+            elif u.path in ('/', '/index.html'):
+                try:
+                    with open(os.path.join(WEB_DIR, 'index.html'), 'rb') as f:
+                        page = f.read()
+                except OSError:
+                    page = b'<h1>LEDWall Pi</h1><p>Webseite fehlt (web/index.html).</p>'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
             elif u.path == '/api/cmd':
                 c = parse_qs(u.query).get('c', [''])[0]
                 reply = rx.command(c)
@@ -911,8 +1443,10 @@ def main():
     threading.Thread(target=udp_loop, args=(rx, stop), daemon=True).start()
     httpd = ThreadingHTTPServer(('0.0.0.0', cfg['http_port']), make_http(rx))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    disp = threading.Thread(target=rx.display_loop, args=(stop,), daemon=True)
-    disp.start()
+    loop = rx.sender_loop if rx.sender else rx.display_loop
+    threading.Thread(target=loop, args=(stop,), daemon=True).start()
+    threading.Thread(target=rx.dmx_loop, args=(stop,), daemon=True).start()
+    threading.Thread(target=rx.bridge_loop, args=(stop,), daemon=True).start()
     print('LEDWall Pi', VERSION, '· UDP', cfg['udp_port'], '· HTTP', cfg['http_port'], '·', local_ip(), flush=True)
     try:
         while not rx.restart:

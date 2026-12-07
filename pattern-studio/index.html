@@ -14,6 +14,7 @@
       <button data-view="devices">Geräte <span id="deviceBadge" class="badge" hidden></span></button>
       <button data-view="room">Raum</button>
       <button data-view="lights">Licht <span id="lightsBadge" class="badge" hidden></span></button>
+      <button data-view="dmx">DMX</button>
     </nav>
     <div class="file-actions">
       <button id="btnNew" title="Neues Projekt">Neu</button>
@@ -163,6 +164,10 @@
     </aside>
   </main>
 
+  <main class="view lights-view" id="dmxView" hidden>
+    <section class="device-detail lights-detail" id="dmxDetail"></section>
+  </main>
+
   <main class="view lights-view" id="lightsView" hidden>
     <section class="device-detail lights-detail" id="lightsDetail"></section>
   </main>
@@ -239,5 +244,6 @@
   <script src="js/room.js"></script>
   <script src="js/link.js"></script>
   <script src="js/lights.js"></script>
+  <script src="js/dmx.js"></script>
 </body>
 </html>

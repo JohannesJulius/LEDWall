@@ -93,7 +93,8 @@
       st.patterns[port] = j.patterns || [];
       // Nur bei geänderten Einstellungen neu aufbauen; Zähler, Tempo und Pattern still aktualisieren
       const sig = JSON.stringify([j.name, j.addr, j.w, j.h, j.pw, j.ph, j.panels, j.order, j.bright, j.div, j.mapping, j.saved, j.test, j.ver,
-        j.bank && [j.bank.ok, j.bank.size], (j.patterns || []).map((p) => p.name)]);
+        j.bank && [j.bank.ok, j.bank.size], (j.patterns || []).map((p) => p.name), j.output, j.baud, j.uartOk, j.blackout,
+        j.dmx && [j.dmx.ok, j.dmx.port], j.bridge && [j.bridge.enabled, (j.bridge.destinations || []).length]]);
       if (st.info[port] && piSig[port] === sig && !wasOffline) {
         Object.assign(st.info[port], j);
         if (selected() && selected().port === port) updatePiLive(port, j);
@@ -425,6 +426,7 @@
       if (d.kind === 'receiver' && d.pi) {
         const info = st.info[d.port];
         const pills = [el('span', { class: 'pill ' + (st.netOffline[d.host] ? 'warn' : 'info') }, st.netOffline[d.host] ? 'offline' : 'WLAN')];
+        if (info && info.sender) pills.push(el('span', { class: 'pill info' }, 'Sender'));
         if (info && !info.saved) pills.push(el('span', { class: 'pill warn' }, 'ungespeichert'));
         if (st.preview.has(d.port)) pills.push(el('span', { class: 'pill info' }, 'live'));
         li.append(
@@ -861,9 +863,36 @@
     const cardAddr = el('div', { class: 'card' }, el('h3', null, 'Adresse & Name'),
       row('Adresse (1–254)', numInput(e, 'addr', 1, 254, markDirty), el('span', { class: 'muted' }, 'wie die Wand im Tab Raum')),
       row('Name', (() => { const i = el('input', { type: 'text', maxlength: 23 }); i.value = e.name; i.addEventListener('input', () => { e.name = i.value; markDirty(); }); return i; })()));
-    box.append(cardHead, piPlayCard(port, info), cardAddr, ...pc.cards, piSetupCard(false));
+    if (info.sender) box.append(cardHead, piPlayCard(port, info), piOutputCard(port, info), piSetupCard(false));
+    else box.append(cardHead, piPlayCard(port, info), piOutputCard(port, info), cardAddr, ...pc.cards, piSetupCard(false));
     updateStatusLine();
     updatePiLive(port, info);
+  }
+
+  // Ausgang des Pi: als Sender per UART an die Zeros oder Panels direkt am Pi; dazu DMX-Zustand
+  function piOutputCard(port, info) {
+    const out = el('select', null, el('option', { value: 'uart' }, 'Sender: UART an die Empfänger (Zero)'), el('option', { value: 'hub75' }, 'Panels direkt am Pi (Adapter)'));
+    out.value = info.output || 'uart';
+    out.addEventListener('change', () => checked(port, 'SET output=' + out.value).then((r) => { if (r.ok) A.toast('Pi startet den Dienst neu …'); }));
+    const baud = el('select', null, BAUDS.map((b) => el('option', { value: b }, (b / 1e6) + ' MBaud')));
+    baud.value = String(info.baud || 2000000);
+    baud.addEventListener('change', () => checked(port, 'SET baud=' + baud.value));
+    const bright = el('input', { type: 'range', min: 0, max: 255, value: info.bright || 255, style: 'width:200px' });
+    bright.addEventListener('change', () => checked(port, 'BRIGHT ' + bright.value));
+    const dm = info.dmx || {};
+    const br = info.bridge || {};
+    return el('div', { class: 'card' }, el('h3', null, 'Ausgang'),
+      row('Ausgabe', out),
+      info.sender ? row('UART-Baudrate', baud, el('span', { class: 'muted' }, 'muss zu den Empfängern passen')) : null,
+      info.sender ? row('UART (GPIO14, Pin 8)', el('span', { class: 'pill ' + (info.uartOk ? 'ok' : 'warn') }, info.uartOk ? 'bereit · ' + (info.sent || 0) + ' Bilder gesendet' : 'Fehler: ' + (info.uartError || '?'))) : null,
+      info.sender ? row('Helligkeit (Empfänger)', bright) : null,
+      info.sender ? el('div', { class: 'actions' }, TESTS.map(([m, label]) => el('button', { onclick: () => checked(port, 'TEST ' + m) }, label)),
+        el('button', { onclick: () => checked(port, 'IDENT 5') }, 'Wände identifizieren'),
+        el('button', { onclick: () => checked(port, 'BLACKOUT ' + (info.blackout ? 0 : 1)) }, info.blackout ? 'Blackout aus' : 'Blackout')) : null,
+      row('DMX', el('span', { class: 'pill ' + (dm.ok ? 'ok' : 'warn') }, dm.port || '–'), el('button', { onclick: () => A.setView('dmx') }, 'DMX einrichten …')),
+      row('Licht-Brücke', el('span', { class: 'pill ' + (br.enabled ? 'ok' : 'info') }, br.enabled ? 'Pi sendet an ' + (br.destinations || []).length + ' Ziele' : 'aus (Mac sendet)'),
+        el('button', { onclick: () => A.setView('lights') }, 'Licht …')),
+      el('p', { class: 'muted', style: 'font-size:12px;margin-bottom:0' }, 'Webseite zum Steuern per Handy: ', el('code', null, 'http://' + hostOf(port))));
   }
 
   // Wiedergabe auf dem Pi: Bank hochladen, Pattern, Tempo, Play/Stop (wie beim Pico-2W-Sender)
@@ -962,10 +991,10 @@
     const det = el('details', { class: 'card' }, el('summary', null, el('h3', { style: 'display:inline' }, 'Raspberry Pi einrichten')),
       el('ol', { style: 'font-size:13px;line-height:1.6' },
         el('li', null, 'Raspberry Pi OS (Lite reicht) auf die SD-Karte, SSH und Netzwerk einrichten. Der Pi 2 B hat kein WLAN: LAN-Kabel zum Router oder ein USB-WLAN-Stick, im selben Netz wie der Mac.'),
-        el('li', null, 'Seengreat-Adapter auf die Stiftleiste stecken, HUB75-Kabel an den Eingang des ersten Panels, Panels mit eigenem 5-V-Netzteil versorgen.'),
+        el('li', null, 'Als Sender: Pin 8 (GPIO14) des Pi an GP1 der Zeros, GND an GND. DMX: USB-DMX-Adapter (Enttec Pro oder FTDI) an einen USB-Port.'),
         el('li', null, 'Auf dem Pi: ', el('code', null, 'git clone https://github.com/JohannesJulius/LEDWall.git && sudo LEDWall/pi/install.sh --hostname ledwall-pi')),
-        el('li', null, 'Danach zeigt die Wand „LEDWall Pi“ mit der IP-Adresse. Hier links „+ Raspberry Pi per WLAN verbinden“ und ledwall-pi.local (oder die IP) eingeben.')),
-      el('p', { class: 'muted', style: 'font-size:12px' }, 'Bilder kommen per UDP (Port 4210), Einstellungen per HTTP (Port 80). Details: docs/raspberry-pi.md im Repository.'));
+        el('li', null, 'Danach neu starten (sudo reboot). Hier links „+ Raspberry Pi per WLAN verbinden“ und ledwall-pi.local (oder die IP) eingeben. Webseite fürs Handy: http://ledwall-pi.local')),
+      el('p', { class: 'muted', style: 'font-size:12px' }, 'Details, Anschluss und DMX: docs/raspberry-pi.md im Repository.'));
     if (open) det.open = true;
     return det;
   }

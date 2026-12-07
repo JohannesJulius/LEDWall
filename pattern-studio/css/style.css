@@ -244,3 +244,12 @@ body.native .native-only { display: block; }
 .bar-num { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--text); }
 .sig-out { background: var(--panel2); border-radius: 6px; padding: 8px 10px; font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; user-select: text; -webkit-user-select: text; margin: 8px 0 0; }
 .sig-out:empty { display: none; }
+
+/* ---------- dmx */
+.dmx-faders { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 10px; margin-top: 12px; }
+.dmx-fader { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.dmx-fader input { writing-mode: vertical-lr; direction: rtl; width: 32px; height: 150px; accent-color: var(--accent2); }
+.dmx-fader span { font-size: 11px; text-align: center; word-break: break-word; }
+.dmx-fader .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+.dmx-scene { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.dmx-scene .row input[type=range] { width: 100%; }

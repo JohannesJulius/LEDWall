@@ -213,6 +213,7 @@
     out.refBpm = +p.refBpm || 120;
     out.patterns = (p.patterns || []).map(normalizePattern);
     if (p.setup) out.setup = p.setup; // Raum-Setup, wird von setup.js geprüft
+    if (p.dmx && typeof p.dmx === 'object') out.dmx = p.dmx; // DMX-Kanäle, Szenen, Regler (dmx.js)
     return out;
   }
 
