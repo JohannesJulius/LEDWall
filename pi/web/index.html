@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>LEDWall Pi</title>
+<style>
+  :root { --bg: #111216; --panel: #1a1c22; --panel2: #22252d; --line: #2e323c; --text: #e6e8ee; --muted: #8b90a0;
+    --accent: #ff3d7f; --accent2: #36d1ff; --ok: #3ddc84; --warn: #ffb020; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: 12px 16px 40px; max-width: 980px; margin: 0 auto; -webkit-user-select: none; user-select: none; }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  h2 { font-size: 12px; letter-spacing: 1px; text-transform: uppercase; color: var(--accent2); margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 12px 0; }
+  button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+    min-height: 44px; cursor: pointer; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.next { border-color: var(--accent); }
+  button.big { font-size: 18px; font-weight: 700; min-width: 110px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
+  .grid button { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grid button b { color: var(--muted); margin-right: 4px; }
+  .grid button.on b { color: #fff; }
+  .bpm { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 92px; text-align: center; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--panel2); color: var(--muted); }
+  .pill.ok { color: var(--ok); background: rgba(61,220,132,.15); } .pill.warn { color: var(--warn); background: rgba(255,176,32,.15); }
+  .faders { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 10px; }
+  .fader { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .fader input { writing-mode: vertical-lr; direction: rtl; width: 44px; height: 180px; accent-color: var(--accent2); }
+  .fader span { font-size: 12px; text-align: center; word-break: break-word; }
+  .fader .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+  select { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-height: 44px; }
+  label { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  input[type=range].h { width: 200px; accent-color: var(--accent2); }
+</style>
+</head>
+<body>
+<h1 id="title">LEDWall Pi</h1>
+<div class="muted" id="sub">verbinde …</div>
+
+<div class="card">
+  <h2>Wiedergabe</h2>
+  <div class="row">
+    <button class="big" id="play">▶ Play</button>
+    <button id="bm">−1</button><div class="bpm" id="bpm">–</div><button id="bp">+1</button>
+    <button class="big" id="tap">TAP</button><button id="sync" title="Jetzt ist die 1">SYNC</button>
+  </div>
+  <div class="row"><span class="muted" id="now"></span></div>
+  <div class="grid" id="patterns"></div>
+  <div class="row" style="margin-top:10px">
+    <label>Helligkeit <input class="h" type="range" min="0" max="255" id="bright"></label>
+    <button id="black">Blackout</button>
+  </div>
+</div>
+
+<div class="card" id="dmxCard">
+  <h2>DMX</h2>
+  <div class="row"><span class="pill" id="dmxPort">–</span></div>
+  <div class="grid" id="scenes"></div>
+  <div class="row"><button id="sceneOff">Szene aus</button><button id="dmxBlack">DMX-Blackout</button></div>
+  <div class="faders" id="faders" style="margin-top:12px"></div>
+</div>
+
+<div class="card">
+  <h2>Licht-Brücke (Relais &amp; HUB75-Wand)</h2>
+  <div class="row"><button id="bridgeOn">Aus</button><span class="muted" id="bridgeMsg"></span></div>
+  <div class="row" id="mult"></div>
+  <div class="row">
+    <label>Relais aktiv <select id="relayActive"></select></label>
+    <label>Relais idle <select id="relayIdle"></select></label>
+  </div>
+  <div class="row">
+    <label>HUB75 aktiv <select id="wallActive"></select></label>
+    <label>HUB75 idle <select id="wallIdle"></select></label>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const RELAY = ['Alternate', 'Together', 'Chase', 'All On', 'All Off', 'Fast Chase', 'Reverse Chase', 'Bounce', 'Cross Alternate', 'Random', 'Build Up', 'Build Down', 'Quarter Chase', 'Double Chase', 'Flicker', 'Random Chase'];
+const WALL = ['Strobe', 'Color Flash', 'Scanner', 'All On', 'All Off', 'Fast Scanner', 'Bounce Scanner', 'Strobe Noise', 'Build Up', 'Beat Flash', 'Noise', 'Color Noise', 'Scanner Pair', 'Slow Pulse', 'Build Up 16', 'Build Up 32'];
+let st = null, sig = '', dmxSig = '';
+const cmd = (c) => fetch('/api/cmd?c=' + encodeURIComponent(c), { cache: 'no-store' }).then((r) => r.json()).then((j) => { apply(j); return j; }).catch(() => {});
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const k in attrs || {}) { if (k.startsWith('on')) e.addEventListener(k.slice(2), attrs[k]); else e.setAttribute(k, attrs[k]); }
+  for (const c of kids) if (c != null) e.append(c);
+  return e;
+}
+
+for (const [id, names] of [['relayActive', RELAY], ['relayIdle', RELAY], ['wallActive', WALL], ['wallIdle', WALL]]) {
+  $(id).append(...names.map((n, i) => el('option', { value: i + 1 }, (i + 1) + ' ' + n)));
+  $(id).onchange = () => cmd('BRIDGE ' + id + '=' + $(id).value);
+}
+$('mult').append(el('span', { class: 'muted' }, 'Tempo-Faktor'), ...[1, 2, 4, 8].map((m) => el('button', { 'data-m': m, onclick: () => cmd('BRIDGE multiplier=' + m) }, m + '×')));
+$('play').onclick = () => cmd(st && st.playing ? 'STOP' : 'PLAY');
+$('bm').onclick = () => st && cmd('BPM ' + (st.bpm - 1).toFixed(2));
+$('bp').onclick = () => st && cmd('BPM ' + (st.bpm + 1).toFixed(2));
+$('tap').onclick = () => cmd('TAP');
+$('sync').onclick = () => cmd('SYNC');
+$('bright').onchange = () => cmd('BRIGHT ' + $('bright').value);
+$('black').onclick = () => cmd('BLACKOUT ' + (st && st.blackout ? 0 : 1));
+$('sceneOff').onclick = () => cmd('SCENE OFF');
+$('dmxBlack').onclick = () => cmd('DMXBLACKOUT ' + (st && st.dmx.blackout ? 0 : 1));
+$('bridgeOn').onclick = () => cmd('BRIDGE enabled=' + (st && st.bridge.enabled ? 0 : 1));
+
+const faderTimers = {};
+function apply(j) {
+  if (!j || !j.fw) return;
+  st = j;
+  $('title').textContent = (j.name || 'LEDWall') + ' · Raspberry Pi';
+  $('sub').textContent = (j.sender ? 'Sender · UART ' + (j.uartOk ? 'bereit' : 'Fehler: ' + j.uartError) : 'Panels direkt') +
+    ' · ' + (j.link ? 'Ableton Link' : 'eigener Takt') + (j.bank && j.bank.ok ? ' · ' + j.bank.patterns + ' Patterns' : ' · keine Bank');
+  $('play').textContent = j.playing ? '❚❚ Stop' : '▶ Play';
+  $('bpm').textContent = j.bpm ? j.bpm.toFixed(1) : '–';
+  $('now').textContent = j.patternName ? 'Spielt: ' + j.patternName + (j.next >= 0 && j.patterns[j.next] ? ' → ' + j.patterns[j.next].name : '') : '';
+  $('black').classList.toggle('on', !!j.blackout);
+  if (document.activeElement !== $('bright')) $('bright').value = j.bright;
+  const s = JSON.stringify((j.patterns || []).map((p) => p.name));
+  if (s !== sig) {
+    sig = s;
+    $('patterns').replaceChildren(...(j.patterns || []).map((p, i) => el('button', { 'data-i': i, onclick: () => cmd('PATTERN ' + i) }, el('b', null, String(i + 1)), p.name)));
+  }
+  for (const b of $('patterns').children) { b.classList.toggle('on', +b.dataset.i === j.pattern); b.classList.toggle('next', +b.dataset.i === j.next); }
+  // DMX
+  const d = j.dmx || { scenes: [], faderNames: [], faders: [] };
+  $('dmxPort').textContent = d.port || '–';
+  $('dmxPort').className = 'pill ' + (d.ok ? 'ok' : 'warn');
+  $('dmxBlack').classList.toggle('on', !!d.blackout);
+  const ds = JSON.stringify([d.scenes, d.faderNames]);
+  if (ds !== dmxSig) {
+    dmxSig = ds;
+    $('scenes').replaceChildren(...d.scenes.map((n, i) => el('button', { 'data-i': i, onclick: () => cmd('SCENE ' + i) }, el('b', null, String(i + 1)), n)));
+    $('faders').replaceChildren(...d.faderNames.map((n, i) => {
+      const r = el('input', { type: 'range', min: 0, max: 255, value: d.faders[i] || 0, 'data-i': i });
+      const v = el('span', { class: 'v' }, String(d.faders[i] || 0));
+      r.addEventListener('input', () => {
+        v.textContent = r.value;
+        clearTimeout(faderTimers[i]);
+        faderTimers[i] = setTimeout(() => cmd('FADER ' + i + ' ' + r.value), 30);
+      });
+      return el('div', { class: 'fader' }, r, v, el('span', null, n || 'Regler ' + (i + 1)));
+    }));
+  }
+  for (const b of $('scenes').children) b.classList.toggle('on', +b.dataset.i === d.scene);
+  for (const r of $('faders').querySelectorAll('input')) {
+    if (document.activeElement !== r) { r.value = d.faders[+r.dataset.i] || 0; r.nextSibling.textContent = r.value; }
+  }
+  $('dmxCard').style.display = d.scenes.length || d.faderNames.length || d.ok ? '' : 'none';
+  // Licht-Brücke
+  const br = j.bridge || {};
+  $('bridgeOn').textContent = br.enabled ? 'An (Pi sendet)' : 'Aus';
+  $('bridgeOn').classList.toggle('on', !!br.enabled);
+  $('bridgeMsg').textContent = br.enabled ? (br.destinations || []).length + ' Ziele' : 'Mac sendet (oder aus)';
+  for (const b of $('mult').querySelectorAll('button')) b.classList.toggle('on', +b.dataset.m === br.multiplier);
+  for (const k of ['relayActive', 'relayIdle', 'wallActive', 'wallIdle']) if (document.activeElement !== $(k) && br[k]) $(k).value = br[k];
+}
+
+function poll() {
+  fetch('/api/state', { cache: 'no-store' }).then((r) => r.json()).then(apply).catch(() => { $('sub').textContent = 'keine Verbindung zum Pi'; });
+}
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

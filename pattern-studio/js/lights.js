@@ -82,6 +82,10 @@
           el('button', { onclick: () => setOffset(0) }, 'Zurücksetzen')),
         E.offset),
       el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Licht-Brücke'), el('div', null, E.bridgeBtn)),
+      el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Sendet'), E.source = el('div', { class: 'seg' },
+        el('button', { 'data-src': 'mac', onclick: () => setSource('mac') }, 'Mac'),
+        el('button', { 'data-src': 'pi', onclick: () => setSource('pi') }, 'Raspberry Pi')),
+        E.sourceInfo = el('span', { class: 'muted', style: 'font-size:11px' })),
       el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Tempo-Faktor'), E.mult,
         el('span', { class: 'muted', style: 'font-size:11px' }, 'Relais + HUB75')),
       el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Gesendet'), E.msg),
@@ -216,7 +220,10 @@
     E.bridgeBtn.classList.toggle('active', on);
     E.bridgeBtn.disabled = !A.NATIVE || !bridge;
     for (const b of E.mult.children) b.classList.toggle('on', !!bridge && +b.dataset.m === bridge.multiplier);
-    E.msg.textContent = bridge && bridge.running && bridge.message ? bridge.message : '–';
+    E.msg.textContent = bridge && bridge.running && bridge.message ? bridge.message : (piBridge && piBridge.message ? piBridge.message + ' (Pi)' : '–');
+    for (const b of E.source.children) b.classList.toggle('on', b.dataset.src === source);
+    E.sourceInfo.textContent = source === 'mac' ? 'der Mac sendet an Relais und HUB75-Wand'
+      : piReady() ? 'der Pi sendet, der Mac pausiert (' + piReady().host + ')' : 'Pi nicht erreichbar – der Mac sendet solange selbst';
     for (const b of E.playMode.children) b.classList.toggle('on', playMode() === b.dataset.pm);
     E.playMode.style.opacity = A.NATIVE && bridge ? '' : '.5';
     E.offset.textContent = beatOffset() ? 'Versatz ' + beatOffset() + ' Beat' + (beatOffset() > 1 ? 's' : '') : 'kein Versatz';
@@ -337,6 +344,53 @@
       if (!s.net) d.send(s.port, 'INFO'); // über WLAN kommt der Zustand mit der Antwort
     }
   }
+
+  // ---------------------------------------------------------------- Licht-Brücke auf dem Pi
+  // „Raspberry Pi“: Der Pi sendet die Nachricht an Relais-Rig und HUB75-Wand selbst (eigene Beat-Uhr,
+  // Link vom Mac). Ist kein Pi erreichbar, sendet der Mac automatisch wieder selbst.
+  let source = 'mac';
+  try { source = localStorage.getItem('ledwall-bridge-source') === 'pi' ? 'pi' : 'mac'; } catch (e) { /* Mac */ }
+  let piBridge = null, pausedSent = null, lastPiSig = {};
+  function setSource(v) {
+    source = v;
+    try { localStorage.setItem('ledwall-bridge-source', v); } catch (e) { /* egal */ }
+    lastPiSig = {};
+    syncBridge();
+    update();
+  }
+  function piReady() {
+    const d = D();
+    if (!d) return null;
+    return d.allSenders().find((s) => s.pi && d.info(s.port) && !d.isOffline(s)) || null;
+  }
+  function bridgeConfig(enabled) {
+    const b = bridge || {};
+    return { enabled, multiplier: b.multiplier || 1, relayActive: b.relayActive || 1, relayIdle: b.relayIdle || 5,
+      wallActive: b.wallActive || 1, wallIdle: b.wallIdle || 5, destinations: (b.destinations || []).map((x) => ({ id: x.id, kind: x.kind, name: x.name, host: x.host, port: x.port })) };
+  }
+  function pushPi(p, cfg) {
+    const json = JSON.stringify(cfg);
+    const info = D().info(p.port) || {};
+    const cur = info.bridge || {};
+    if (lastPiSig[p.port] === json && !!cur.enabled === cfg.enabled) return;
+    lastPiSig[p.port] = json;
+    fetch('http://' + p.host + '/api/bridge', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: json, cache: 'no-store' })
+      .catch(() => { delete lastPiSig[p.port]; });
+  }
+  function syncBridge() {
+    const d = D();
+    if (!d || !A.NATIVE || !bridge) return;
+    // Pi auch außerhalb der Tabs Geräte/Licht abfragen, damit ein Ausfall sofort auffällt
+    if (source === 'pi') for (const p of d.allSenders().filter((x) => x.pi)) d.send(p.port, 'INFO');
+    const pis = d.allSenders().filter((s) => s.pi && d.info(s.port) && !d.isOffline(s));
+    const ready = source === 'pi' ? pis[0] : null;
+    // Pi: aktuelle Einstellungen der Mac-App übernehmen (an/aus wie die Licht-Brücke hier)
+    for (const p of pis) pushPi(p, bridgeConfig(!!(ready && p.port === ready.port && bridge.enabled)));
+    piBridge = ready ? (d.info(ready.port) || {}).bridge : null;
+    const pause = !!(ready && piBridge && piBridge.enabled);
+    if (pause !== pausedSent) { pausedSent = pause; post({ action: 'pause', value: pause }); }
+  }
+  setInterval(syncBridge, 1000);
 
   // ---------------------------------------------------------------- Ereignisse
 

@@ -6,6 +6,8 @@ os.environ['LEDWALL_PI_CONFIG'] = os.path.join(tmp, 'config.json')
 os.environ['LEDWALL_PI_RUNTIME'] = os.path.join(tmp, 'run.json')
 os.environ['LEDWALL_PI_BANK'] = os.path.join(tmp, 'bank.lwb')
 os.environ['LEDWALL_PI_PLAYER'] = os.path.join(tmp, 'player.json')
+os.environ['LEDWALL_PI_DMX'] = os.path.join(tmp, 'dmx.json')
+os.environ['LEDWALL_PI_BRIDGE'] = os.path.join(tmp, 'bridge.json')
 import numpy as np
 import ledwall_pi as L
 
@@ -30,8 +32,14 @@ def test_crc_matches_app():
     assert L.parse_packets(bytes(bad)) == []
 
 
-def test_frame_part_and_mapping():
+def hub75_config():
     cfg, saved = L.load_config()
+    cfg['output'] = 'hub75'
+    return cfg, saved
+
+
+def test_frame_part_and_mapping():
+    cfg, saved = hub75_config()
     rx = L.Receiver(cfg, saved, FakeOut)
     W, H = cfg['w'], cfg['h']
     # Wandbild: Pixel (x, y) bekommt Rot = x*4, Grün = y*5
@@ -53,7 +61,7 @@ def test_frame_part_and_mapping():
 
 
 def test_full_frame_888_and_commands():
-    cfg, saved = L.load_config()
+    cfg, saved = hub75_config()
     rx = L.Receiver(cfg, saved, FakeOut)
     W, H = cfg['w'], cfg['h']
     px = bytes([10, 20, 30]) * (W * H)
@@ -78,7 +86,7 @@ def test_full_frame_888_and_commands():
 
 
 def test_idle_and_test_images():
-    cfg, saved = L.load_config()
+    cfg, saved = hub75_config()
     for m in range(6):
         img = L.test_image(cfg, m)
         assert img.shape == (cfg['h'], cfg['w'], 3)
@@ -111,7 +119,7 @@ def make_bank(W=64, H=48, fpb=4, colors=((255, 0, 0), (0, 0, 255)), loop=4):
 
 def test_bank_upload_and_playback():
     import zlib
-    cfg, saved = L.load_config()
+    cfg, saved = hub75_config()
     rx = L.Receiver(cfg, saved, FakeOut)
     data = make_bank()
     assert rx.upload(data, zlib.crc32(data) + 1) == 'ERR Prüfsumme'
@@ -160,6 +168,133 @@ def test_bank_wall_region():
     sy, sx, valid = b.sampler(1, 64, 48)
     img = b.frame(0, 0)[sy, sx]
     assert valid.all() and tuple(img[0, 0]) == (0, 0, 200) and tuple(img[47, 63]) == (0, 0, 200)
+
+
+class FakeUart:
+    def __init__(self, cfg): self.out = bytearray()
+    def write(self, d): self.out += d
+    def drain(self): pass
+
+
+def test_sender_uart_frames_and_ctrl():
+    import zlib, threading, time
+    cfg, saved = L.load_config()
+    cfg['output'] = 'uart'
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    assert rx.sender and rx.out is None and isinstance(rx.uart, FakeUart)
+    data = make_bank()
+    assert rx.upload(data, zlib.crc32(data)) == 'OK'
+    rx.command('STOP'); rx.player.beat0 = 1.5
+    rx.command('BRIGHT 100'); rx.command('IDENT 3')
+    stop = threading.Event()
+    t = threading.Thread(target=rx.sender_loop, args=(stop,), daemon=True); t.start()
+    time.sleep(0.3); stop.set(); t.join(1)
+    pk = L.parse_packets(bytes(rx.uart.out))
+    types = [p[1] for p in pk]
+    assert L.BRIGHTNESS in types and L.IDENT in types and L.FRAME_RGB888 in types and L.SHOW in types, types
+    fr = next(p for p in pk if p[1] == L.FRAME_RGB888)
+    assert fr[0] == 0xFF and len(fr[2]) == 1 + 64 * 48 * 3 and fr[2][1:4] == bytes([255, 6, 0])
+    assert rx.state()['sender'] and rx.state()['uartOk']
+
+
+def test_sender_per_wall_and_live():
+    import struct
+    cfg, saved = L.load_config()
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    # Bank 128x48 mit zwei Wänden (links Adresse 1, rechts Adresse 2)
+    data = bytearray(make_bank(W=128, H=48, colors=((10, 0, 0),), loop=1, fpb=1))
+    off = 64
+    for y in range(48):
+        for x in range(64, 128):
+            o = off + (y * 128 + x) * 3
+            data[o:o + 3] = bytes([0, 0, 200])
+    setup = len(data)
+    w = lambda a, rx_: bytes([a, 0]) + struct.pack('<HHHHHH', 64, 48, rx_ * 16, 0, 64 * 16, 48 * 16) + bytes(18)
+    data += b'LWS1' + struct.pack('<HBB', 2, 1, 0) + w(1, 0) + w(2, 64)
+    struct.pack_into('<II', data, 20, setup, len(data))
+    assert rx.set_bank(bytes(data)) is None and not rx.bank.broadcast()
+    pk = [L.parse_packets(x)[0] for x in rx.build_frame_packets(0.0)]
+    assert [(p[0], p[1]) for p in pk] == [(1, L.FRAME_RGB888), (2, L.FRAME_RGB888), (0xFF, L.SHOW)]
+    assert pk[0][2][1:4] == bytes([10, 0, 0]) and pk[1][2][1:4] == bytes([0, 0, 200])
+    # Live-Vorschau geht als RGB565 an alle
+    W, H = cfg['w'], cfg['h']
+    rx.on_datagram(L.packet(0xFF, L.FRAME_RGB888, bytes([L.FLAG_SHOW]) + bytes([255, 255, 255]) * (W * H)))
+    pk = [L.parse_packets(x)[0] for x in rx.build_frame_packets(0.0)]
+    assert pk[0][1] == L.FRAME_RGB565 and pk[0][2][1:3] == b'\xff\xff'
+
+
+def test_dmx_scenes_faders():
+    d = L.Dmx({'channels': [{'ch': 1, 'name': 'Rot'}],
+               'scenes': [{'name': 'A', 'fade': 0, 'values': {'1': 200, '3': 50}},
+                          {'name': 'B', 'fade': 2.0, 'values': {'1': 0, '2': 100}}],
+               'faders': [{'name': 'Dimmer', 'channels': [3], 'mode': 'max'},
+                          {'name': 'Fix', 'channels': [5], 'mode': 'set'},
+                          {'name': 'Master', 'channels': [1, 2, 3], 'mode': 'master'}]})
+    d.select(0, now=10.0)
+    o = d.output(now=10.0)
+    assert o[0] == 200 and o[2] == 50 and o[1] == 0
+    d.set_fader(0, 180); d.set_fader(1, 77)
+    o = d.output(now=10.0)
+    assert o[2] == 180 and o[4] == 77
+    d.set_fader(2, 128)  # Master halbiert
+    o = d.output(now=10.0)
+    assert o[0] == 100 and o[2] == 90
+    d.set_fader(2, None)
+    d.select(1, now=20.0)  # 2 s Überblendung
+    o = d.output(now=21.0)
+    assert o[0] == 100 and o[1] == 50, o[:3]
+    o = d.output(now=23.0)
+    assert o[0] == 0 and o[1] == 100
+    d.blackout = True
+    assert d.output(now=23.0).max() == 0
+    pkt = L.enttec_pro_packet(bytes(512))
+    assert pkt[0] == 0x7E and pkt[1] == 6 and pkt[2] | pkt[3] << 8 == 513 and pkt[-1] == 0xE7 and len(pkt) == 518
+
+
+def test_dmx_commands_and_port():
+    import threading, time
+    cfg, saved = L.load_config()
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    rx.dmx.set_setup({'scenes': [{'name': 'Hell', 'fade': 0, 'values': {'10': 255}}], 'faders': [{'name': 'F', 'channels': [11]}]})
+    assert rx.command('SCENE 0') == 'OK' and rx.command('SCENE 5').startswith('ERR')
+    assert rx.command('FADER 0 99') == 'OK'
+    sent = []
+
+    class FakePort:
+        def __init__(self, kind, dev): self.kind = kind
+        def send(self, data): sent.append(bytes(data))
+        def close(self): pass
+    rx.cfg['dmx_device'] = '/dev/fake'; rx.cfg['dmx_type'] = 'enttec-pro'
+    stop = threading.Event()
+    t = threading.Thread(target=rx.dmx_loop, args=(stop, FakePort), daemon=True); t.start()
+    time.sleep(0.2); stop.set(); t.join(1)
+    assert sent and sent[-1][9] == 255 and sent[-1][10] == 99
+    st = rx.state()['dmx']
+    assert st['ok'] and st['scene'] == 0 and st['scenes'] == ['Hell'] and st['faders'] == [99]
+
+
+def test_bridge_message_and_loop():
+    import socket, threading, time
+    # gleiches Format und gleiche Glättung wie LightBridge.swift
+    assert L.bridge_message(128, 5.5, True, 2, 3, 5, 1, 5) == 'BPM=256.00,BEAT=11.0000,PHASE=3.0000,PLAYING=1,APAT=3,IPAT=5,WAPAT=1,WIPAT=5'
+    sm = L.BeatSmoother()
+    assert sm.smoothed(120, 0.0, True, 0.0) == 0.0
+    assert abs(sm.smoothed(120, 1.003, True, 0.5) - 1.0) < 1e-9
+    assert sm.smoothed(120, 2.2, True, 1.0) == 2.2
+    cfg, saved = L.load_config()
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); srv.bind(('127.0.0.1', 0)); srv.settimeout(2)
+    port = srv.getsockname()[1]
+    rx.set_bridge({'enabled': True, 'multiplier': 2, 'relayActive': 7, 'destinations': [{'id': 'r', 'host': '127.0.0.1', 'port': port, 'kind': 'relay'}]})
+    assert rx.command('LINK 125 8 0') == 'OK' and rx.bridge_playing() is False
+    assert rx.command('BRIDGE wallIdle=9') == 'OK' and rx.bridge['wallIdle'] == 9
+    stop = threading.Event()
+    t = threading.Thread(target=rx.bridge_loop, args=(stop,), daemon=True); t.start()
+    msg = srv.recv(256).decode(); stop.set(); t.join(1)
+    assert msg.startswith('BPM=250.00,') and ',PLAYING=0,APAT=7,IPAT=5,WAPAT=1,WIPAT=9' in msg, msg
+    assert rx.state()['bridge']['status']['r'] == 'ok'
+    # gespeichert
+    assert L.normalize_bridge(L.read_json(os.environ['LEDWALL_PI_BRIDGE']))['relayActive'] == 7
 
 
 if __name__ == '__main__':

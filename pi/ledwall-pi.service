@@ -1,5 +1,5 @@
 [Unit]
-Description=LEDWall Empfänger (HUB75 per rpi-rgb-led-matrix, Bilder per WLAN)
+Description=LEDWall Sender (UART zu den Empfängern, DMX, Licht-Brücke)
 After=network-online.target
 Wants=network-online.target
 

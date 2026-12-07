@@ -117,6 +117,8 @@ final class LightBridge {
     // --- Einstellungen (Haupt-Thread schreibt, Sende-Queue liest über settingsLock)
     private let settingsLock = NSLock()
     private var settings = Settings()
+    // Pausiert, solange der Raspberry Pi die Licht-Brücke übernimmt (nicht gespeichert)
+    private var paused = false
 
     // --- Takt aus Carabiner (eigener Lock, getrennt von allem anderen)
     private struct Clock {
@@ -195,6 +197,8 @@ final class LightBridge {
         switch body["action"] as? String ?? "" {
         case "enable":
             settings.enabled = body["value"] as? Bool ?? false
+        case "pause":
+            paused = body["value"] as? Bool ?? false
         case "set":
             if let v = int("multiplier"), Self.multipliers.contains(v) { settings.multiplier = v }
             if let v = int("relayActive"), (1...16).contains(v) { settings.relayActive = v }
@@ -235,7 +239,9 @@ final class LightBridge {
     private func tick() {
         settingsLock.lock()
         let s = settings
+        let isPaused = paused
         settingsLock.unlock()
+        if isPaused { lastMessage = ""; return }  // der Pi sendet
         clockLock.lock()
         let c = clock
         clockLock.unlock()
@@ -301,6 +307,7 @@ final class LightBridge {
     private func publish() {
         settingsLock.lock()
         let s = settings
+        let isPaused = paused
         settingsLock.unlock()
         queue.async {
             let states = s.destinations.map { self.destState[$0.id] ?? DestState(id: $0.id, state: s.enabled ? "resolving" : "off", error: "") }
@@ -316,6 +323,7 @@ final class LightBridge {
                 obj["message"] = msg
                 obj["running"] = running
                 obj["sent"] = sent
+                obj["paused"] = isPaused
                 self.onState?(obj)
             }
         }

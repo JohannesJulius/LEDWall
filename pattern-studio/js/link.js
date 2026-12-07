@@ -51,7 +51,9 @@
   function push() {
     if (!active() || !window.LEDDevices) return;
     for (const d of window.LEDDevices.senders()) {
-      window.LEDDevices.sendQuiet(d.port, (lat) => 'LINK ' + st.bpm.toFixed(3) + ' ' + (beatNow(lat) + offset()).toFixed(4));
+      // dritter Wert: läuft der Track (für die Licht-Brücke auf dem Pi; der Pico ignoriert ihn)
+      const playing = window.LEDLights ? window.LEDLights.trackPlaying() : true;
+      window.LEDDevices.sendQuiet(d.port, (lat) => 'LINK ' + st.bpm.toFixed(3) + ' ' + (beatNow(lat) + offset()).toFixed(4) + (playing ? ' 1' : ' 0'));
     }
   }
 
