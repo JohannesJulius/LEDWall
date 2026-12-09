@@ -297,6 +297,27 @@ def test_bridge_message_and_loop():
     assert L.normalize_bridge(L.read_json(os.environ['LEDWALL_PI_BRIDGE']))['relayActive'] == 7
 
 
+def test_http_cors_preflight_and_upload():
+    import threading, zlib, urllib.request
+    cfg, saved = L.load_config()
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    httpd = L.ThreadingHTTPServer(('127.0.0.1', 0), L.make_http(rx))
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request('http://127.0.0.1:%d/api/upload' % port, method='OPTIONS',
+                                     headers={'Origin': 'null', 'Access-Control-Request-Method': 'POST'})
+        r = urllib.request.urlopen(req)
+        assert r.status == 204 and r.headers['Access-Control-Allow-Origin'] == '*' and 'POST' in r.headers['Access-Control-Allow-Methods']
+        data = make_bank()
+        req = urllib.request.Request('http://127.0.0.1:%d/api/upload?size=%d&crc=%d' % (port, len(data), zlib.crc32(data)),
+                                     data=data, method='POST', headers={'Content-Type': 'text/plain'})
+        r = urllib.request.urlopen(req)
+        assert json.loads(r.read())['reply'] == 'OK' and r.headers['Access-Control-Allow-Origin'] == '*'
+    finally:
+        httpd.shutdown()
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_'):

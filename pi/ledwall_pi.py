@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 
-VERSION = '2.0.0'
+VERSION = '2.0.1'
 CONFIG_PATH = os.environ.get('LEDWALL_PI_CONFIG', '/etc/ledwall-pi/config.json')
 RUNTIME_PATH = os.environ.get('LEDWALL_PI_RUNTIME', '/run/ledwall-pi.json')
 BANK_PATH = os.environ.get('LEDWALL_PI_BANK', '/var/lib/ledwall-pi/bank.lwb')
@@ -1373,6 +1373,17 @@ def make_http(rx):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            # CORS-Vorabanfrage: Browser schicken sie z. B. bei Uploads mit Fortschrittsanzeige
+            self.send_response(204)
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+            self.send_header('Access-Control-Allow-Private-Network', 'true')
+            self.send_header('Access-Control-Max-Age', '600')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
 
         def do_POST(self):
             # Live-Vorschau per HTTP: Rumpf = ein oder mehrere LEDWall-Pakete (wie per UDP)
