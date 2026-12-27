@@ -15,8 +15,9 @@ typedef struct {
 } pinmap_t;
 
 const pinmap_t *hub75d_pinmap(int id);
-void hub75d_init(int pinmap, uint16_t chain_w, uint16_t rows, uint8_t clk_div, const uint8_t *blank);
-void hub75d_set_geometry(uint16_t chain_w, uint16_t rows, uint8_t clk_div, const uint8_t *blank);
+// sw = true: Ausgabe per CPU (wie die Software-Ausgabe des Zero), sonst per PIO
+void hub75d_init(int pinmap, uint16_t chain_w, uint16_t rows, uint8_t clk_div, bool sw, const uint8_t *blank);
+void hub75d_set_geometry(uint16_t chain_w, uint16_t rows, uint8_t clk_div, bool sw, const uint8_t *blank);
 void hub75d_show(const uint8_t *buf);
 bool hub75d_swap_pending(void);
 uint32_t hub75d_refresh_count(void);

@@ -95,6 +95,18 @@ static void test_display(void) {
     for (int b = 0; b < DISPLAY_BITPLANES; b++) assert(buf[(row * DISPLAY_BITPLANES + b) * 192 + col] == 0xC8);
     // Testbilder dürfen nicht über den Rand schreiben
     for (int m = 1; m < TEST_COUNT; m++) draw_test(&c, m, frame);
+    for (uint32_t s = 0; s < 3u * (c.width + c.height); s += 7) draw_test_step(&c, TEST_SCAN, s, frame);
+    // Lauflinie: Schritt 5 = nur Zeile 5 leuchtet
+    draw_test_step(&c, TEST_SCAN, 5, frame);
+    {
+        int lit = 0, other = 0;
+        for (int y = 0; y < c.height; y++)
+            for (int x = 0; x < c.width; x++) {
+                const uint8_t *px = frame + ((size_t)y * c.width + x) * 3;
+                if (px[0] | px[1] | px[2]) { if (y == 5) lit++; else other++; }
+            }
+        assert(lit == c.width && other == 0);
+    }
     draw_ident(&c, frame);
     puts("display ok");
 }

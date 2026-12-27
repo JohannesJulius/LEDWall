@@ -118,7 +118,9 @@ static void hue(int i, uint8_t *r, uint8_t *g, uint8_t *b) {
     *r = H[i % 8][0]; *g = H[i % 8][1]; *b = H[i % 8][2];
 }
 
-void draw_test(const config_t *c, int mode, uint8_t *cv) {
+void draw_test(const config_t *c, int mode, uint8_t *cv) { draw_test_step(c, mode, 0, cv); }
+
+void draw_test_step(const config_t *c, int mode, uint32_t step, uint8_t *cv) {
     const int W = c->width, H = c->height;
     memset(cv, 0, (size_t)W * H * 3);
     switch (mode) {
@@ -160,6 +162,30 @@ void draw_test(const config_t *c, int mode, uint8_t *cv) {
     case TEST_WHITE:
         memset(cv, 255, (size_t)W * H * 3);
         break;
+    case TEST_RED:
+    case TEST_GREEN:
+    case TEST_BLUE: {
+        // eine Grundfarbe voll: fehlt sie in einer Hälfte, ist R1/G1/B1 bzw. R2/G2/B2 unterbrochen
+        const int k = mode - TEST_RED;
+        rect(c, cv, 0, 0, W, H, k == 0 ? 255 : 0, k == 1 ? 255 : 0, k == 2 ? 255 : 0);
+        break;
+    }
+    case TEST_CHECKER:
+        // 1-Pixel-Schachbrett: zeigt verschobene Spalten (Takt) und vertauschte Zeilen (Adresse)
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+                if ((x + y) & 1) put(c, cv, x, y, 255, 255, 255);
+        break;
+    case TEST_SCAN: {
+        // Lauflinie: erst Zeile für Zeile nach unten, dann Spalte für Spalte nach rechts.
+        // Springt die Linie oder leuchten zwei Zeilen gleichzeitig, hängt eine Adressleitung (A..E).
+        const uint32_t s = step % (uint32_t)(W + H);
+        uint8_t r, g, b;
+        hue((int)(step / (uint32_t)(W + H)), &r, &g, &b);
+        if (s < (uint32_t)H) rect(c, cv, 0, (int)s, W, 1, r, g, b);
+        else rect(c, cv, (int)(s - (uint32_t)H), 0, 1, H, r, g, b);
+        break;
+    }
     default:
         break;
     }

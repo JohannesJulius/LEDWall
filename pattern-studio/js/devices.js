@@ -44,7 +44,12 @@
     { name: '1 × 64×32 + Rest frei', pw: 64, ph: 32, panels: [[0, 0, 0]] },
   ];
   const ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'];
-  const TESTS = [[1, 'Farben'], [2, 'Verlauf'], [3, 'Panels'], [4, 'Raster'], [5, 'Weiß'], [0, 'Aus']];
+  const TESTS = [[1, 'Farben'], [2, 'Verlauf'], [3, 'Panels'], [4, 'Raster'], [5, 'Weiß'],
+    [6, 'Rot'], [7, 'Grün'], [8, 'Blau'], [9, 'Schachbrett'], [10, 'Lauflinie'], [0, 'Aus']];
+  // Was die Panel-Testbilder zeigen (ab Empfänger 1.0.9, Sender 1.2.0, Pi-Dienst 2.0.2)
+  const TEST_HELP = 'Rot/Grün/Blau: fehlt die Farbe in der oberen oder unteren Hälfte eines Panels, ist R1/G1/B1 bzw. R2/G2/B2 unterbrochen. ' +
+    'Schachbrett: jedes zweite Pixel; verschmierte oder verschobene Spalten deuten auf CLK, doppelte Zeilen auf die Adressleitungen. ' +
+    'Lauflinie: eine Linie wandert Zeile für Zeile nach unten, dann Spalte für Spalte nach rechts. Springt sie oder leuchten mehrere Zeilen gleichzeitig, hängt eine der Leitungen A–E.';
   const BAUDS = [1000000, 2000000, 3000000, 4000000];
   // Debug-Funktionen (Pin-Test, Handtest, Signale, Bildspeicher, Diagnose-Takt, Ausgabe-Wahl)
   // nur bei eingeschaltetem Debug-Schalter im Tab Geräte zeigen
@@ -697,7 +702,7 @@
       })(), el('span', { class: 'muted' }, 'nur ändern, wenn nichts oder Unsinn erscheint')) : null,
       pi ? row('GPIO-Verlangsamung', selectInput(e, 'div', [[1, '1'], [2, '2 (Standard Pi 2)'], [3, '3'], [4, '4 (langsam)']], markDirty), el('span', { class: 'muted' }, 'höher bei Flackern oder Bildfehlern'))
         : row('Panel-Takt', selectInput(e, 'div', CLOCKS.filter(([v]) => debug || v < 16 || v === e.div), markDirty), el('span', { class: 'muted' }, 'langsamer bei Flackern / langen Kabeln')),
-      pi || e.out === undefined || !debug ? null : row('Ausgabe', selectInput(e, 'out', [[0, 'Software (sicher)'], [1, 'PIO (schnell)']], markDirty), el('span', { class: 'muted' }, 'Software arbeitet wie der Handtest')),
+      pi || e.out === undefined || (!debug && !direct) ? null : row('Ausgabe', selectInput(e, 'out', [[0, 'Software (sicher)'], [1, 'PIO (schnell)']], markDirty), el('span', { class: 'muted' }, 'Software arbeitet wie der Handtest')),
       direct || pi ? null : row('UART-Baudrate', selectInput(e, 'baud', BAUDS.map((b) => [b, (b / 1e6) + ' MBaud']), markDirty), el('span', { class: 'muted' }, 'muss zum Sender passen')));
 
     const cardSave = el('div', { class: 'card' },
@@ -717,6 +722,7 @@
     });
     const cardTest = el('div', { class: 'card' }, el('h3', null, 'Testen'),
       el('div', { class: 'actions', style: 'margin-top:0' }, TESTS.map(([m, label]) => el('button', { onclick: () => checked(port, 'TEST ' + m) }, label))),
+      el('div', { class: 'muted', style: 'margin-top:8px;font-size:12px' }, TEST_HELP),
       opts.noPreview
         ? el('div', { class: 'muted', style: 'margin-top:12px;font-size:12px' }, opts.noPreview)
         : el('label', { class: 'inline', style: 'margin-top:12px;display:flex' }, live,

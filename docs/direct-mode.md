@@ -27,6 +27,22 @@ Die Belegung für V3.8 stammt aus der Pico-Demo von Seengreat
 (github.com/seengreat/RGB-Matrix-P3.0-64x64-GBR). Sind Rot/Grün/Blau vertauscht, stellst du in der
 App die **Farbreihenfolge** um. Manche Panels sind intern GBR.
 
+## Einzelne Panels testen
+
+Der Direktbetrieb eignet sich als **Panel-Tester**: ein Panel per Flachbandkabel an den Adapter, den
+Pico 2W per WLAN mit der App verbinden. Unter **Testen** wählst du das Testbild:
+
+| Testbild | Prüft |
+|---|---|
+| Farben, Verlauf, Weiß | Grundfunktion, Farbreihenfolge, Gamma |
+| Rot / Grün / Blau | einzelne Farbleitungen: fehlt eine Farbe oben oder unten, ist R1/G1/B1 bzw. R2/G2/B2 unterbrochen |
+| Schachbrett | jedes zweite Pixel: verschobene Spalten = Takt (CLK), doppelte Zeilen = Adresse |
+| Lauflinie | bewegt: eine Linie läuft Zeile für Zeile nach unten, dann nach rechts. Springt sie oder leuchten mehrere Zeilen, hängt eine Adressleitung (A–E) |
+| Raster, Panels | Größe, Kettenreihenfolge, Spiegelung |
+
+Unter **Panels → Ausgabe** wählst du zwischen **Software (sicher)**, Standard wie beim Zero, und
+**PIO (schnell)**. Flackert ein Panel oder zeigt es Störungen, zuerst mit Software testen.
+
 ## Über WLAN verbinden
 
 1. Den Pico ins eigene WLAN bringen: App → Geräte → Pico (per USB) → **WLAN** → „Vorhandenes
@@ -49,7 +65,8 @@ Die Handy-Oberfläche unter `http://ledwall.local` funktioniert wie beim normale
 - Gleicher Code wie der Sender (`firmware/sender`), gebaut mit `LEDWALL_DIRECT=1` →
   `ledwall-direct.uf2`. Bildumrechnung und Panel-Einstellungen kommen vom Empfänger
   (`firmware/receiver/src/display.c`, `config.c`).
-- `src/direct/hub75d.c`: PIO für Farbdaten, Latch und OE. Die Adressleitungen setzt die CPU, weil
+- `src/direct/hub75d.c`: Standard ist die Software-Ausgabe (CPU auf Core 1, wie beim Zero). Wahlweise
+  PIO für Farbdaten, Latch und OE. Die Adressleitungen setzt die CPU, weil
   sie beim V3.8-Adapter nicht nebeneinander liegen. Die Bildwiederholung läuft auf Core 1.
 - Bildausschnitt: die erste Wand des Raum-Setups (sonst die ganze Leinwand), skaliert auf die
   eingestellte Wandgröße.
