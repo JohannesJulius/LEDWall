@@ -43,6 +43,7 @@ static uint8_t ring[1 << RING_BITS] __attribute__((aligned(1 << RING_BITS)));
 static int back = 0;           // Puffer, in den als Nächstes gezeichnet wird
 static bool frame_ready;       // Bild im Rückpuffer wartet auf SHOW
 static int test_mode;          // aktives Testbild
+static uint32_t test_step;     // Animationsschritt (Lauflinie)
 static absolute_time_t ident_until;
 static bool showing_ident;
 static bool got_frame;
@@ -81,7 +82,7 @@ static void show_canvas(void) {
 
 static void redraw_overlay(void) {
     if (showing_ident) draw_ident(&cfg, canvas);
-    else if (test_mode) draw_test(&cfg, test_mode, canvas);
+    else if (test_mode) draw_test_step(&cfg, test_mode, test_step, canvas);
     else if (!got_frame) draw_ident(&cfg, canvas);
     else return;
     show_canvas();
@@ -371,7 +372,7 @@ int main(void) {
     uart_setup();
     redraw_overlay(); // Adresse anzeigen, bis das erste Bild kommt
 
-    uint32_t last_led = 0;
+    uint32_t last_led = 0, last_step = 0;
     for (;;) {
         uart_poll();
         usb_poll();
@@ -380,6 +381,11 @@ int main(void) {
             if (test_mode || !got_frame) redraw_overlay();
         }
         const uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (TEST_ANIMATED(test_mode) && !showing_ident && now - last_step >= TEST_STEP_MS) {
+            last_step = now;
+            test_step++;
+            redraw_overlay();
+        }
         if (now - last_led > 50) {
             last_led = now;
             if (showing_ident) status_led_set(255, 0, 255);

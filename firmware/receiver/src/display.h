@@ -26,6 +26,11 @@ void display_set_bitpos(display_t *d, const uint8_t upper[3], const uint8_t lowe
 void display_convert(const display_t *d, const uint8_t *src, int fmt, uint8_t *dst);
 
 // Zeichnen in ein RGB888-Wandbild (für Testbilder und Adressanzeige)
-enum { TEST_OFF, TEST_COLORS, TEST_GRADIENT, TEST_PANELS, TEST_GRID, TEST_WHITE, TEST_COUNT };
+enum { TEST_OFF, TEST_COLORS, TEST_GRADIENT, TEST_PANELS, TEST_GRID, TEST_WHITE,
+       TEST_RED, TEST_GREEN, TEST_BLUE, TEST_CHECKER, TEST_SCAN, TEST_COUNT };
 void draw_test(const config_t *c, int mode, uint8_t *canvas);
+// Bewegte Testbilder (TEST_SCAN): step zählt die Animationsschritte
+void draw_test_step(const config_t *c, int mode, uint32_t step, uint8_t *canvas);
+#define TEST_ANIMATED(m) ((m) == TEST_SCAN)
+#define TEST_STEP_MS 40
 void draw_ident(const config_t *c, uint8_t *canvas);

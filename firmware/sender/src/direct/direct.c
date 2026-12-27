@@ -33,6 +33,8 @@ static uint8_t canvas[CFG_MAX_PIXELS * 3];
 static int back = 1;
 static uint8_t master = 255;
 static int test_mode;
+static uint32_t test_step;
+static uint64_t next_step;
 static absolute_time_t ident_until;
 static bool ident_on;
 static uint64_t preview_until;
@@ -73,14 +75,15 @@ static void apply_geometry(bool first) {
     display_setup(&disp, &dc.panel);
     apply_lut();
     memset(bufs[0], 0, sizeof bufs[0]);
-    if (first) hub75d_init(dc.pinmap, disp.chain_w, disp.rows, dc.panel.clk_div, bufs[0]);
-    else hub75d_set_geometry(disp.chain_w, disp.rows, dc.panel.clk_div, bufs[0]);
+    const bool sw = dc.panel.out_mode == 0; // 0 = Software-Ausgabe wie beim Zero (Standard)
+    if (first) hub75d_init(dc.pinmap, disp.chain_w, disp.rows, dc.panel.clk_div, sw, bufs[0]);
+    else hub75d_set_geometry(disp.chain_w, disp.rows, dc.panel.clk_div, sw, bufs[0]);
     back = 1;
 }
 
 static void redraw_overlay(void) {
     if (ident_on) draw_ident(&dc.panel, canvas);
-    else if (test_mode) draw_test(&dc.panel, test_mode, canvas);
+    else if (test_mode) draw_test_step(&dc.panel, test_mode, test_step, canvas);
     else return;
     show_canvas();
 }
@@ -113,6 +116,11 @@ void direct_poll(uint64_t now) {
     if (ident_on && time_reached(ident_until)) {
         ident_on = false;
         if (test_mode) redraw_overlay();
+    }
+    if (TEST_ANIMATED(test_mode) && !ident_on && now >= next_step) {
+        next_step = now + TEST_STEP_MS * 1000u;
+        test_step++;
+        redraw_overlay();
     }
 }
 
@@ -169,6 +177,7 @@ bool direct_command(const char *cmd, const char *arg, char *reply, size_t cap) {
     } else if (!strcmp(cmd, "TEST")) {
         int m = atoi(arg);
         test_mode = m > 0 && m < TEST_COUNT ? m : 0;
+        test_step = 0;
         if (!test_mode) direct_blackout();
         redraw_overlay();
         snprintf(reply, cap, "OK");

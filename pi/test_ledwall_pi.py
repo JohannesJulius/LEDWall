@@ -87,9 +87,15 @@ def test_full_frame_888_and_commands():
 
 def test_idle_and_test_images():
     cfg, saved = hub75_config()
-    for m in range(6):
+    for m in range(L.TEST_COUNT):
         img = L.test_image(cfg, m)
         assert img.shape == (cfg['h'], cfg['w'], 3)
+    assert (L.test_image(cfg, L.TEST_GREEN)[:, :, 1] == 255).all()
+    assert L.test_image(cfg, L.TEST_CHECKER)[0, 1].tolist() == [255, 255, 255]
+    scan = L.test_image(cfg, L.TEST_SCAN, step=3)
+    assert scan[3].any() and not scan[2].any()
+    scan = L.test_image(cfg, L.TEST_SCAN, step=cfg['h'] + 5)
+    assert scan[:, 5].any() and not scan[:, 4].any()
     rx = L.Receiver(cfg, saved, FakeOut)
     assert rx.current_image().shape == (cfg['h'], cfg['w'], 3)
 

@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 
-VERSION = '2.0.1'
+VERSION = '2.0.2'
 CONFIG_PATH = os.environ.get('LEDWALL_PI_CONFIG', '/etc/ledwall-pi/config.json')
 RUNTIME_PATH = os.environ.get('LEDWALL_PI_RUNTIME', '/run/ledwall-pi.json')
 BANK_PATH = os.environ.get('LEDWALL_PI_BANK', '/var/lib/ledwall-pi/bank.lwb')
@@ -54,7 +54,8 @@ MAX_FADERS = 20
 SYNC0, SYNC1, ADDR_ALL = 0xA5, 0x5A, 0xFF
 FRAME_RGB888, FRAME_RGB565, SHOW, FILL, BRIGHTNESS, TEST, IDENT, BLACKOUT, FRAME_PART = 1, 2, 3, 4, 5, 6, 7, 8, 9
 FLAG_SHOW = 0x01
-TEST_OFF, TEST_COLORS, TEST_GRADIENT, TEST_PANELS, TEST_GRID, TEST_WHITE = range(6)
+(TEST_OFF, TEST_COLORS, TEST_GRADIENT, TEST_PANELS, TEST_GRID, TEST_WHITE,
+ TEST_RED, TEST_GREEN, TEST_BLUE, TEST_CHECKER, TEST_SCAN, TEST_COUNT) = range(12)
 ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR']
 MAPPINGS = ['regular', 'adafruit-hat', 'adafruit-hat-pwm', 'regular-pi1', 'classic', 'classic-pi1']
 # Felder, deren Änderung eine neue Einrichtung der Panels braucht (Dienst startet neu)
@@ -169,7 +170,7 @@ def draw_text(img, x, y, text, color):
         pass
 
 
-def test_image(cfg, mode):
+def test_image(cfg, mode, step=None):
     W, H = cfg['w'], cfg['h']
     c = np.zeros((H, W, 3), dtype=np.uint8)
     if mode == TEST_COLORS:
@@ -209,6 +210,21 @@ def test_image(cfg, mode):
         c[H - 3:H, W - 3:W] = (255, 255, 255)
     elif mode == TEST_WHITE:
         c[:] = 255
+    elif mode in (TEST_RED, TEST_GREEN, TEST_BLUE):
+        c[:, :, mode - TEST_RED] = 255
+    elif mode == TEST_CHECKER:
+        yy, xx = np.indices((H, W))
+        c[(xx + yy) & 1 == 1] = 255
+    elif mode == TEST_SCAN:
+        # Lauflinie wie in der Firmware (display.c): erst Zeilen nach unten, dann Spalten nach rechts
+        if step is None:
+            step = int(time.time() * 25)
+        s = step % (W + H)
+        col = hue(step // (W + H))
+        if s < H:
+            c[s, :] = col
+        else:
+            c[:, s - H] = col
     return c
 
 
@@ -984,7 +1000,7 @@ class Receiver:
         elif typ == BRIGHTNESS and pl:
             self.set_brightness(pl[0])
         elif typ == TEST and pl:
-            self.test = pl[0] if pl[0] < 6 else 0
+            self.test = pl[0] if pl[0] < TEST_COUNT else 0
             self.dirty.set()
         elif typ == IDENT:
             self.ident(pl[0] if pl else 5)
@@ -1127,7 +1143,7 @@ class Receiver:
                 m = int(arg or 0)
             except ValueError:
                 m = 0
-            self.test = m if 0 <= m < 6 else 0
+            self.test = m if 0 <= m < TEST_COUNT else 0
             if self.sender:
                 self.queue_ctrl(TEST, bytes([self.test]))
             self.dirty.set()

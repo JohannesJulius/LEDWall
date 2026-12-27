@@ -26,7 +26,7 @@ wieder in den Takt.
 | `0x03` | SHOW | – zeigt das zuletzt empfangene Bild an |
 | `0x04` | FILL | `flags`, R, G, B: ganze Wand einfarbig |
 | `0x05` | BRIGHTNESS | u8 0–255, bis zum Neustart |
-| `0x06` | TEST | u8 Testbild: 0 aus, 1 Farben, 2 Verlauf, 3 Panels, 4 Raster, 5 Weiß |
+| `0x06` | TEST | u8 Testbild: 0 aus, 1 Farben, 2 Verlauf, 3 Panels, 4 Raster, 5 Weiß, 6 Rot, 7 Grün, 8 Blau, 9 Schachbrett, 10 Lauflinie (bewegt; ab Empfänger 1.0.9) |
 | `0x07` | IDENT | u8 Sekunden: Adresse groß anzeigen |
 | `0x08` | BLACKOUT | – alles aus |
 
