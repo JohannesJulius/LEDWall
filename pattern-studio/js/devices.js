@@ -362,10 +362,12 @@
       } catch (e) { /* unvollständig */ }
       return;
     }
-    if (line === 'OK' || line.startsWith('ERR')) {
+    // Antworten: "OK", "OK <Hinweis>" (z. B. "OK Neustart nötig") oder "ERR <Grund>"
+    const okLine = line === 'OK' || line.startsWith('OK ');
+    if (okLine || line.startsWith('ERR')) {
       const q = st.waiting[port];
       const resolve = q && q.shift();
-      if (resolve) resolve(line === 'OK' ? { ok: true } : { ok: false, error: line.slice(4) });
+      if (resolve) resolve(okLine ? { ok: true, note: line.slice(3) } : { ok: false, error: line.slice(4) });
     }
   }
 
