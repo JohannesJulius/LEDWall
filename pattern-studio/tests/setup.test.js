@@ -85,3 +85,44 @@ test('Live-Vorschau per WLAN: Zeilenblöcke passen in ein UDP-Paket und decken d
   const last = parts[parts.length - 1];
   assert.strictEqual(last[last.length - 4] | (last[last.length - 3] << 8), 0x001f); // RGB565 blau
 });
+
+test('Verbund: Wände 1 und 3 nebeneinander ergeben eine Leinwand, Wand 2 zeigt einen Ausschnitt', () => {
+  const s = S.normalizeSetup({
+    mode: 'group',
+    walls: [S.makeWall(1, { id: 'w1' }), S.makeWall(2, { id: 'w2' }), S.makeWall(3, { id: 'w3', width: 32, height: 48 })],
+    group: { members: [{ id: 'w1' }, { id: 'w3' }, { id: 'weg' }, { id: 'w1' }] },
+  });
+  assert.deepStrictEqual(s.group.members.map((m) => m.id), ['w1', 'w3']); // unbekannte und doppelte raus
+  S.arrangeGroup(s, 'row');
+  assert.deepStrictEqual(S.groupCanvas(s), { width: 96, height: 48 });
+  const L = S.groupLayout(s);
+  assert.deepStrictEqual(L.regions.w3, { x: 64, y: 0, w: 32, h: 48 });
+  assert.deepStrictEqual(L.regions.w2, { x: 16, y: 0, w: 64, h: 48 }); // gleiches Seitenverhältnis, mittig
+  S.arrangeGroup(s, 'column');
+  assert.deepStrictEqual(S.groupCanvas(s), { width: 64, height: 96 });
+
+  // Bank: Leinwand = Verbund, Ausschnitte pro Wand, Modusbyte 1 (Ausschnitte)
+  S.arrangeGroup(s, 'row');
+  const proj = R.makeProject();
+  proj.patterns.push(R.makePattern('A', [R.makeLayer('solid', { palette: ['#ff0000'] })], 1));
+  proj.setup = s;
+  const geo = S.bankGeometry(proj);
+  assert.strictEqual(geo.width, 96);
+  assert.strictEqual(geo.mode, 'group');
+  const buf = R.buildBank(proj, Object.assign({ refBpm: 120, fps: 10, format: 'rgb565' }, geo));
+  const dv = new DataView(buf.buffer);
+  assert.strictEqual(dv.getUint16(4, true), 96);
+  const setup = dv.getUint32(20, true);
+  assert.strictEqual(buf[setup + 6], 1);
+  assert.strictEqual(dv.getUint16(setup + 8 + 2 * 32 + 6, true), 64 * 16); // Wand 3 ab x = 64
+
+  // Vorschau pro Wand: jede Wand bekommt ihre eigene Größe
+  const fr = S.renderWalls(proj.patterns[0], 0, s, {});
+  assert.strictEqual(fr.w3.length, 32 * 48 * 3);
+  assert.ok(fr.w1[0] > 0.9);
+
+  // ohne Mitglieder: wie "gleiches Bild"
+  s.group.members = [];
+  assert.strictEqual(S.groupCanvas(s), null);
+  assert.strictEqual(S.bankGeometry(proj).mode, 'copy');
+});

@@ -44,6 +44,20 @@ sind 2 MBaud, wie beim Pico-Sender; Pi und Zeros müssen gleich eingestellt sein
 4. **Patterns & Wiedergabe → „Aktuelles Projekt auf den Pi laden“.** Die Bank enthält auch das Raum-Setup
    (Adressen, Ausschnitte). Danach spielt der Pi selbstständig ab, auch ohne Mac.
 
+## Ausgabe
+
+Unter **Geräte → Raspberry Pi → Ausgang** wählst du, wohin der Pi die Bilder schickt:
+
+| Ausgabe | Was passiert |
+|---|---|
+| **Sender: UART an die Empfänger** (Standard) | Bilder über GPIO14 an die RP2040-Zero-Empfänger der Wände |
+| **Panels direkt am Pi** | Panels hängen am Seengreat-Adapter auf dem Pi |
+| **Beides** | UART an die Zeros **und** gleichzeitig die Panels am Seengreat-Adapter |
+
+Bei **Beides** zeigen die Panels am Pi die Wand mit der **Adresse des Pi** (Karte „Adresse & Name“,
+gleiche Adresse wie die Wand im Tab Raum). Wiedergabe, Tempo, Ableton Link, DMX, Licht-Brücke, Webseite
+und Live-Vorschau funktionieren in allen drei Arten gleich. Nach dem Umschalten startet der Dienst neu.
+
 ## Steuern
 
 - **App, Tab Geräte → Raspberry Pi:** Pattern (zum nächsten Takt oder sofort), BPM, Tap, Sync, Play/Stop,
@@ -94,7 +108,7 @@ Unter **Ausgang → Ausgabe** lässt sich der Pi wieder auf **„Panels direkt a
 - **HTTP (Port 80):** `GET /api/state`, `GET /api/cmd?c=…`, `POST /api/upload` (Bank), `POST /api/frame`
   (Live-Vorschau), `GET/POST /api/dmx`, `GET/POST /api/bridge`, `GET /` (Webseite).
 - **Befehle:** `BPM`, `TAP`, `SYNC`, `NUDGE`, `LINK <bpm> <beat> [playing]`, `PATTERN n [now]`, `NEXT`, `PREV`,
-  `PLAY`, `STOP`, `AUTO n`, `BRIGHT`, `BLACKOUT`, `TEST`, `IDENT`, `SET k=v …` (u. a. `output=uart|hub75`,
+  `PLAY`, `STOP`, `AUTO n`, `BRIGHT`, `BLACKOUT`, `TEST`, `IDENT`, `SET k=v …` (u. a. `output=uart|hub75|both`,
   `baud`, `dmx_type=auto|enttec-pro|open-dmx|off`), `SAVE`, `SCENE n|OFF`, `FADER i v|off`, `DMXBLACKOUT 0|1`,
   `BRIDGE enabled=… multiplier=… relayActive=… …`
 - Dateien: `/etc/ledwall-pi/config.json`, `/var/lib/ledwall-pi/{bank.lwb,player.json,dmx.json,bridge.json}`

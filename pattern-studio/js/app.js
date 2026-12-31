@@ -164,6 +164,7 @@
   // Bei jeder inhaltlichen Änderung aufrufen
   function changed(opts) {
     opts = opts || {};
+    syncGroupCanvas();
     scheduleSave();
     clearTimeout(undoTimer);
     undoTimer = setTimeout(commitUndo, 400);
@@ -962,6 +963,7 @@
     setBpm(state.project.refBpm);
     undoStack = []; redoStack = []; lastSnap = null;
     commitUndo();
+    syncGroupCanvas();
     resizePreview();
     renderAll();
     scheduleSave();
@@ -1086,22 +1088,39 @@
     pr.name = $('setName').value || pr.name;
     pr.refBpm = +$('setBpm').value || pr.refBpm;
     const nw = Math.max(1, Math.min(256, $('setW').value | 0)), nh = Math.max(1, Math.min(256, $('setH').value | 0));
-    if (nw !== pr.width || nh !== pr.height) {
-      for (const p of pr.patterns) for (const l of p.layers) {
-        if (l.type !== 'draw' || !l.params.pixels) continue;
-        const old = R.decodeBitmap(l.params.pixels, pr.width, pr.height);
-        const nb = new Uint8Array(nw * nh * 4);
-        for (let y = 0; y < Math.min(nh, pr.height); y++) {
-          nb.set(old.subarray(y * pr.width * 4, (y * pr.width + Math.min(nw, pr.width)) * 4), y * nw * 4);
-        }
-        l.params.pixels = R.encodeBitmap(nb);
-      }
-      pr.width = nw; pr.height = nh;
-      resizePreview();
-    }
+    const gc = window.LEDSetup.groupCanvas(pr.setup);
+    if (gc && (gc.width !== nw || gc.height !== nh)) toast('Im Verbund-Modus richtet sich die Leinwand nach den Wänden (Tab Raum).', 4000);
+    else resizeProject(nw, nh);
     renderAll();
     changed();
   });
+
+  // Leinwand auf eine neue Größe bringen; Zeichnungen behalten ihre Pixel (oben links verankert)
+  function resizeProject(nw, nh) {
+    const pr = state.project;
+    if (nw === pr.width && nh === pr.height) return false;
+    for (const p of pr.patterns) for (const l of p.layers) {
+      if (l.type !== 'draw' || !l.params.pixels) continue;
+      const old = R.decodeBitmap(l.params.pixels, pr.width, pr.height);
+      const nb = new Uint8Array(nw * nh * 4);
+      for (let y = 0; y < Math.min(nh, pr.height); y++) {
+        nb.set(old.subarray(y * pr.width * 4, (y * pr.width + Math.min(nw, pr.width)) * 4), y * nw * 4);
+      }
+      l.params.pixels = R.encodeBitmap(nb);
+    }
+    pr.width = nw; pr.height = nh;
+    resizePreview();
+    return true;
+  }
+
+  // Verbund-Modus (Tab Raum): Leinwand = zusammengesetzte Wand, damit Seitenverhältnis und Vorschau stimmen
+  function syncGroupCanvas() {
+    const gc = window.LEDSetup && window.LEDSetup.groupCanvas(state.project.setup);
+    if (!gc || !resizeProject(gc.width, gc.height)) return false;
+    renderStageHead();
+    toast('Leinwand an den Verbund angepasst: ' + gc.width + ' × ' + gc.height, 2500);
+    return true;
+  }
 
   // ------------------------------------------------------------------ updates (nur Mac-App)
 
