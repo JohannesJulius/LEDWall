@@ -40,12 +40,14 @@ Liegt direkt hinter der Pattern-Tabelle, wenn im Projekt Wände angelegt sind. D
 dann die Größe der **Leinwand**:
 - Modus „gleiches Bild“: Leinwand = Größe der ersten Wand
 - Modus „verteilt“: alle Wände von vorne gesehen
+- Modus „zusammenfassen“ (Verbund): die gewählten Wände in der Anordnung aus dem Tab Raum; Wände
+  außerhalb des Verbunds bekommen einen mittigen Ausschnitt mit ihrem Seitenverhältnis
 
 | Offset | Typ | Inhalt |
 |---|---|---|
 | 0 | `char[4]` | `"LWS1"` |
 | 4 | `u16` | Anzahl Wände (max. 8) |
-| 6 | `u8` | Modus: 0 = jede Wand zeigt das ganze Bild, 1 = verteilt |
+| 6 | `u8` | Modus: 0 = jede Wand zeigt das ganze Bild, 1 = Ausschnitte (verteilt oder Verbund) |
 | 7 | `u8` | reserviert |
 | 8 | je 32 Byte | Wände |
 

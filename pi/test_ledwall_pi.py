@@ -229,6 +229,36 @@ def test_sender_per_wall_and_live():
     assert pk[0][1] == L.FRAME_RGB565 and pk[0][2][1:3] == b'\xff\xff'
 
 
+def test_both_uart_and_panels():
+    """Modus 'both': Bilder per UART an die Zeros und gleichzeitig auf die Panels am Adapter."""
+    import zlib, threading, time
+    cfg, saved = L.load_config()
+    cfg['output'] = 'both'
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    assert rx.sender and rx.local and isinstance(rx.out, FakeOut) and isinstance(rx.uart, FakeUart)
+    st = rx.state()
+    assert st['output'] == 'both' and st['sender'] and st['local']
+    data = make_bank()
+    assert rx.upload(data, zlib.crc32(data)) == 'OK'
+    rx.command('STOP'); rx.player.beat0 = 1.5
+    rx.command('BRIGHT 90')
+    assert rx.out.b == 90
+    stop = threading.Event()
+    threads = [threading.Thread(target=f, args=(stop,), daemon=True) for f in (rx.sender_loop, rx.display_loop)]
+    for t in threads: t.start()
+    time.sleep(0.4); stop.set()
+    for t in threads: t.join(1)
+    pk = L.parse_packets(bytes(rx.uart.out))
+    fr = [p for p in pk if p[1] == L.FRAME_RGB888]
+    assert fr and fr[0][2][1:4] == bytes([255, 6, 0])
+    assert L.BRIGHTNESS in [p[1] for p in pk]
+    # die eigenen Panels zeigen dasselbe Bankbild (beide Wege stören sich nicht)
+    assert rx.out.frames, 'keine Bilder auf den Panels'
+    assert tuple(rx.out.frames[-1].reshape(-1, 3)[0]) == (255, 6, 0)
+    assert L.apply_settings(dict(cfg), 'output=both')[1] is None
+    assert L.apply_settings(dict(cfg), 'output=foo')[1].startswith('output')
+
+
 def test_dmx_scenes_faders():
     d = L.Dmx({'channels': [{'ch': 1, 'name': 'Rot'}],
                'scenes': [{'name': 'A', 'fade': 0, 'values': {'1': 200, '3': 50}},

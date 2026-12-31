@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 
-VERSION = '2.0.2'
+VERSION = '2.1.0'
 CONFIG_PATH = os.environ.get('LEDWALL_PI_CONFIG', '/etc/ledwall-pi/config.json')
 RUNTIME_PATH = os.environ.get('LEDWALL_PI_RUNTIME', '/run/ledwall-pi.json')
 BANK_PATH = os.environ.get('LEDWALL_PI_BANK', '/var/lib/ledwall-pi/bank.lwb')
@@ -716,7 +716,8 @@ class Receiver:
         self.bank_err = 'keine Bank'
         self.bank_size = 0
         self.sample = None
-        self.last_key = None
+        self.last_key = None       # zuletzt per UART gesendetes Bild
+        self.img_key = None        # zuletzt auf den eigenen Panels gezeigtes Bank-Bild
         self.load_player()
         self.load_bank_file()
         self.dmx = Dmx(read_json(DMX_PATH))
@@ -726,14 +727,18 @@ class Receiver:
         self.link_playing = True
         self.dmx_port = None
         self.dmx_status = 'aus'
-        self.sender = cfg.get('output', 'uart') == 'uart'
+        # Ausgabe: 'uart' = Sender an die Zeros, 'hub75' = Panels am Seengreat-Adapter,
+        # 'both' = beides gleichzeitig (eigene Panels zeigen die Wand mit der Adresse des Pi)
+        out_mode = cfg.get('output', 'uart')
+        self.sender = out_mode in ('uart', 'both')
+        self.local = out_mode in ('hub75', 'both')
         self.uart = None
         self.uart_err = ''
         self.uart_factory = uart_factory
         self.ctrl = []                 # Steuerpakete an die Empfänger (UART)
         self.sent = 0
         self.tx_time = 0.03
-        self.out = None if self.sender else output_factory(cfg)
+        self.out = output_factory(cfg) if self.local else None
         if self.sender:
             self.open_uart()
             self.queue_ctrl(BRIGHTNESS, bytes([cfg['bright']]))
@@ -750,11 +755,15 @@ class Receiver:
         with self.lock:
             self.ctrl.append(packet(ADDR_ALL, typ, payload))
 
+    def reset_keys(self):
+        self.last_key = None
+        self.img_key = None
+
     def set_brightness(self, b):
         self.cfg['bright'] = b
         if self.sender:
             self.queue_ctrl(BRIGHTNESS, bytes([b]))
-        elif self.out:
+        if self.out:
             self.out.brightness(b)
 
     def build_frame_packets(self, now_mono):
@@ -903,7 +912,7 @@ class Receiver:
         self.sample = b.sampler(self.cfg['addr'], self.cfg['w'], self.cfg['h'])
         if self.player.pattern >= len(b.patterns):
             self.player.pattern = 0
-        self.last_key = None
+        self.reset_keys()
         self.dirty.set()
         return None
 
@@ -952,9 +961,9 @@ class Receiver:
             self.save_player()
         fi = b.frame_index(pl.pattern, pl.beat())
         key = (pl.pattern, fi)
-        if key == self.last_key:
+        if key == self.img_key:
             return None
-        self.last_key = key
+        self.img_key = key
         sy, sx, valid = self.sample
         img = b.frame(pl.pattern, fi)[sy, sx]
         img[~valid] = 0
@@ -1052,8 +1061,8 @@ class Receiver:
                 # Bank abspielen: neues Bild, sobald sich die Beat-Position ändert
                 self.dirty.clear()
                 img = self.current_image()
-                if img is not None and self.last_key != getattr(self, 'shown_key', None):
-                    self.shown_key = self.last_key
+                if img is not None and self.img_key != getattr(self, 'shown_key', None):
+                    self.shown_key = self.img_key
                     self.out.show(map_frame(img, self.map))
                 else:
                     time.sleep(0.004)
@@ -1089,7 +1098,7 @@ class Receiver:
                      'refBpm': self.bank.ref_bpm if self.bank else 0, 'fpb': self.bank.fpb if self.bank else 0,
                      'walls': len(self.bank.walls) if self.bank else 0, 'size': self.bank_size, 'max': BANK_MAX},
             'patterns': [{'name': p['name'], 'beats': p['beats']} for p in self.bank.patterns] if self.bank else [],
-            'output': self.cfg.get('output', 'uart'), 'sender': self.sender, 'uartOk': self.uart is not None,
+            'output': self.cfg.get('output', 'uart'), 'sender': self.sender, 'local': self.local, 'uartOk': self.uart is not None,
             'uartError': self.uart_err, 'sent': self.sent,
             'bridge': dict(self.bridge, running=bool(self.bridge['enabled'] and self.bridge['destinations']),
                            message=self.bridge_msg, status=self.bridge_status),
@@ -1118,7 +1127,7 @@ class Receiver:
             self.map = build_map(self.cfg)
             if self.bank:
                 self.sample = self.bank.sampler(self.cfg['addr'], self.cfg['w'], self.cfg['h'])
-                self.last_key = None
+                self.reset_keys()
             with self.lock:
                 if self.canvas.shape[:2] != (self.cfg['h'], self.cfg['w']):
                     self.canvas = np.zeros((self.cfg['h'], self.cfg['w'], 3), dtype=np.uint8)
@@ -1160,7 +1169,7 @@ class Receiver:
         if cmd == 'BLACKOUT':
             self.blackout = arg.strip() not in ('', '0')
             if self.sender:
-                self.last_key = None
+                self.reset_keys()
                 if self.blackout:
                     self.queue_ctrl(BLACKOUT)
             self.dirty.set()
@@ -1250,7 +1259,7 @@ class Receiver:
             else:
                 i = (pl.next if pl.next >= 0 else pl.pattern) + (1 if cmd == 'NEXT' else -1)
             pl.select(i, 'now' in arg, count)
-            self.last_key = None
+            self.reset_keys()
             self.save_player()
             return 'OK'
         if cmd in ('PLAY', 'STOP'):
@@ -1307,8 +1316,8 @@ def apply_settings(cfg, args):
         return None, 'w/h 1..256'
     if t['pw'] < 8 or t['ph'] < 8 or not t['panels'] or len(t['panels']) > 16:
         return None, 'Panels ungültig'
-    if t.get('output', 'uart') not in ('uart', 'hub75'):
-        return None, 'output: uart oder hub75'
+    if t.get('output', 'uart') not in ('uart', 'hub75', 'both'):
+        return None, 'output: uart, hub75 oder both'
     if not 9600 <= int(t.get('baud', 2000000)) <= 4000000:
         return None, 'baud 9600..4000000'
     if t.get('dmx_type', 'auto') not in ('auto', 'enttec-pro', 'open-dmx', 'off'):
@@ -1470,8 +1479,10 @@ def main():
     threading.Thread(target=udp_loop, args=(rx, stop), daemon=True).start()
     httpd = ThreadingHTTPServer(('0.0.0.0', cfg['http_port']), make_http(rx))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    loop = rx.sender_loop if rx.sender else rx.display_loop
-    threading.Thread(target=loop, args=(stop,), daemon=True).start()
+    if rx.sender:
+        threading.Thread(target=rx.sender_loop, args=(stop,), daemon=True).start()
+    if rx.local:
+        threading.Thread(target=rx.display_loop, args=(stop,), daemon=True).start()
     threading.Thread(target=rx.dmx_loop, args=(stop,), daemon=True).start()
     threading.Thread(target=rx.bridge_loop, args=(stop,), daemon=True).start()
     print('LEDWall Pi', VERSION, '· UDP', cfg['udp_port'], '· HTTP', cfg['http_port'], '·', local_ip(), flush=True)

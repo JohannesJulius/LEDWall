@@ -4,7 +4,7 @@ Gesammelte Wünsche, noch nicht umgesetzt.
 
 ## Wände zu einer größeren Wand zusammenfassen
 
-*Notiert am 29.12.2026*
+*Notiert am 29.12.2026 · umgesetzt in v1.9.0 (Tab Raum → „Wände zusammenfassen“)*
 
 Mehrere einzelne Wände sollen sich in der App per Software aneinanderreihen lassen, sodass daraus
 eine größere Wand entsteht. Beispiel: Wand 1 und Wand 3 nebeneinander, oder übereinander, oder

@@ -871,7 +871,9 @@
     const cardAddr = el('div', { class: 'card' }, el('h3', null, 'Adresse & Name'),
       row('Adresse (1–254)', numInput(e, 'addr', 1, 254, markDirty), el('span', { class: 'muted' }, 'wie die Wand im Tab Raum')),
       row('Name', (() => { const i = el('input', { type: 'text', maxlength: 23 }); i.value = e.name; i.addEventListener('input', () => { e.name = i.value; markDirty(); }); return i; })()));
-    if (info.sender) box.append(cardHead, piPlayCard(port, info), piOutputCard(port, info), piSetupCard(false));
+    // Panel-Einstellungen nur, wenn am Pi selbst Panels hängen (Ausgabe „Panels“ oder „Beides“)
+    const local = info.local !== undefined ? info.local : !info.sender;
+    if (!local) box.append(cardHead, piPlayCard(port, info), piOutputCard(port, info), piSetupCard(false));
     else box.append(cardHead, piPlayCard(port, info), piOutputCard(port, info), cardAddr, ...pc.cards, piSetupCard(false));
     updateStatusLine();
     updatePiLive(port, info);
@@ -879,7 +881,8 @@
 
   // Ausgang des Pi: als Sender per UART an die Zeros oder Panels direkt am Pi; dazu DMX-Zustand
   function piOutputCard(port, info) {
-    const out = el('select', null, el('option', { value: 'uart' }, 'Sender: UART an die Empfänger (Zero)'), el('option', { value: 'hub75' }, 'Panels direkt am Pi (Adapter)'));
+    const out = el('select', null, el('option', { value: 'uart' }, 'Sender: UART an die Empfänger (Zero)'), el('option', { value: 'hub75' }, 'Panels direkt am Pi (Adapter)'),
+      el('option', { value: 'both' }, 'Beides: UART an die Zeros und Panels am Pi'));
     out.value = info.output || 'uart';
     out.addEventListener('change', () => checked(port, 'SET output=' + out.value).then((r) => { if (r.ok) A.toast('Pi startet den Dienst neu …'); }));
     const baud = el('select', null, BAUDS.map((b) => el('option', { value: b }, (b / 1e6) + ' MBaud')));
@@ -891,6 +894,8 @@
     const br = info.bridge || {};
     return el('div', { class: 'card' }, el('h3', null, 'Ausgang'),
       row('Ausgabe', out),
+      info.output === 'both' ? el('div', { class: 'muted', style: 'font-size:12px;margin:-2px 0 8px' },
+        'Die Panels am Seengreat-Adapter zeigen die Wand mit der Adresse des Pi (unten unter „Adresse & Name“, wie im Tab Raum). Steuerung, DMX und Licht-Brücke laufen wie gewohnt.') : null,
       info.sender ? row('UART-Baudrate', baud, el('span', { class: 'muted' }, 'muss zu den Empfängern passen')) : null,
       info.sender ? row('UART (GPIO14, Pin 8)', el('span', { class: 'pill ' + (info.uartOk ? 'ok' : 'warn') }, info.uartOk ? 'bereit · ' + (info.sent || 0) + ' Bilder gesendet' : 'Fehler: ' + (info.uartError || '?'))) : null,
       info.sender ? row('Helligkeit (Empfänger)', bright) : null,
@@ -1076,7 +1081,7 @@
       const L = R.bankLayout(A.project(), Object.assign({ refBpm: A.project().refBpm }, opts, geo));
       const mb = L.total / 1048576, max = (st.info[port].bank.max || 3 * 1048576) / 1048576;
       E.estimate.textContent = A.project().patterns.length + ' Patterns · Leinwand ' + geo.width + '×' + geo.height + ' · ' +
-        (geo.walls.length ? geo.walls.length + (geo.walls.length === 1 ? ' Wand' : ' Wände') + ' (' + (geo.mode === 'span' ? 'verteilt' : 'gleiches Bild') + ')' : 'ohne Raum-Setup (an alle)') +
+        (geo.walls.length ? geo.walls.length + (geo.walls.length === 1 ? ' Wand' : ' Wände') + ' (' + (geo.mode === 'span' ? 'verteilt' : geo.mode === 'group' ? 'zusammengefasst ' + geo.width + '×' + geo.height : 'gleiches Bild') + ')' : 'ohne Raum-Setup (an alle)') +
         ' · ' + mb.toFixed(2) + ' MB von ' + max.toFixed(2) + ' MB' + (mb > max ? ' – zu groß! FPS oder Format verringern.' : '');
       return mb <= max;
     };

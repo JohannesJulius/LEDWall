@@ -28,7 +28,76 @@
   }
 
   function defaultSetup() {
-    return { room: { w: 6, d: 4, h: 3 }, mode: 'copy', walls: [makeWall(1, { pos: { x: 0, y: 1.2, z: -1.9 } })] };
+    return { room: { w: 6, d: 4, h: 3 }, mode: 'copy', walls: [makeWall(1, { pos: { x: 0, y: 1.2, z: -1.9 } })], group: { members: [] } };
+  }
+
+  /*
+   * Verbund (Modus "group"): ausgewählte Wände per Software zu einer großen Wand zusammengesetzt,
+   * unabhängig davon, wo sie im Raum stehen. members: [{ id, x, y }] mit x/y = Lage der Wand im
+   * Verbund in Pixeln (oben links 0,0).
+   */
+  function normalizeGroup(g, walls) {
+    const ids = new Set(walls.map((w) => w.id));
+    const seen = new Set();
+    const members = (g && Array.isArray(g.members) ? g.members : []).filter((m) => {
+      if (!m || !ids.has(m.id) || seen.has(m.id)) return false;
+      seen.add(m.id);
+      return true;
+    }).map((m) => ({ id: m.id, x: Math.max(0, Math.round(num(m.x, 0))), y: Math.max(0, Math.round(num(m.y, 0))) }));
+    return { members };
+  }
+
+  // Wände des Verbunds in Reihenfolge der Liste nebeneinander ('row') oder übereinander ('column') legen
+  function arrangeGroup(setup, how) {
+    let x = 0, y = 0;
+    const byId = Object.fromEntries(setup.walls.map((w) => [w.id, w]));
+    for (const m of setup.group.members) {
+      const w = byId[m.id];
+      if (!w) continue;
+      m.x = how === 'row' ? x : 0;
+      m.y = how === 'row' ? 0 : y;
+      x += w.width;
+      y += w.height;
+    }
+  }
+
+  function groupLayout(setup) {
+    const byId = Object.fromEntries(setup.walls.map((w) => [w.id, w]));
+    const members = ((setup.group && setup.group.members) || []).filter((m) => byId[m.id]);
+    if (!members.length) return null;
+    const minX = Math.min(...members.map((m) => m.x)), minY = Math.min(...members.map((m) => m.y));
+    let W = 1, H = 1;
+    const regions = {};
+    for (const m of members) {
+      const w = byId[m.id];
+      const r = regions[m.id] = { x: m.x - minX, y: m.y - minY, w: w.width, h: w.height };
+      W = Math.max(W, r.x + r.w);
+      H = Math.max(H, r.y + r.h);
+    }
+    W = Math.min(MAX_CANVAS, W);
+    H = Math.min(MAX_CANVAS, H);
+    // Wände außerhalb des Verbunds: ganzes Bild, mittig zugeschnitten auf ihr Seitenverhältnis
+    for (const w of setup.walls) {
+      if (regions[w.id]) continue;
+      const a = w.width / w.height;
+      const rw = a > W / H ? W : H * a, rh = a > W / H ? W / a : H;
+      regions[w.id] = { x: (W - rw) / 2, y: (H - rh) / 2, w: rw, h: rh };
+    }
+    return { W, H, regions };
+  }
+
+  // Leinwand + Ausschnitte für die Modi "verteilt" und "Verbund" (null bei "gleiches Bild")
+  function layoutFor(setup) {
+    if (setup.mode === 'span') return spanLayout(setup);
+    if (setup.mode === 'group') return groupLayout(setup);
+    return null;
+  }
+
+  // Leinwandgröße, die das Projekt im Verbund-Modus haben muss (sonst null)
+  function groupCanvas(setup) {
+    if (!setup || setup.mode !== 'group') return null;
+    const L = groupLayout(setup);
+    return L ? { width: L.W, height: L.H } : null;
   }
 
   function num(v, d) { v = +v; return isFinite(v) ? v : d; }
@@ -38,7 +107,7 @@
     if (!s || typeof s !== 'object') return d;
     const out = {
       room: { w: num(s.room && s.room.w, 6), d: num(s.room && s.room.d, 4), h: num(s.room && s.room.h, 3) },
-      mode: s.mode === 'span' ? 'span' : 'copy',
+      mode: s.mode === 'span' || s.mode === 'group' ? s.mode : 'copy',
       walls: Array.isArray(s.walls) ? s.walls.map((w, i) => {
         const base = makeWall(i + 1);
         return Object.assign(base, w, {
@@ -53,6 +122,7 @@
         });
       }) : d.walls,
     };
+    out.group = normalizeGroup(s.group, out.walls);
     return out;
   }
 
@@ -90,10 +160,9 @@
     cache = cache || {};
     const out = {};
     if (!pattern) return out;
-    if (setup.mode === 'span') {
-      const L = spanLayout(setup);
-      if (!L) return out;
-      const key = 'span' + L.W + 'x' + L.H;
+    const L = layoutFor(setup);
+    if (L) {
+      const key = setup.mode + L.W + 'x' + L.H;
       const big = cache[key] = R.renderPattern(pattern, beat, L.W, L.H, cache[key]);
       for (const w of setup.walls) {
         const r = L.regions[w.id];
@@ -131,10 +200,10 @@
   function bankGeometry(project) {
     const setup = project.setup;
     if (!setup || !setup.walls.length) return { width: project.width, height: project.height, walls: [], mode: 'copy' };
-    if (setup.mode === 'span') {
-      const L = spanLayout(setup);
+    const L = layoutFor(setup);
+    if (L) {
       return {
-        width: L.W, height: L.H, mode: 'span',
+        width: L.W, height: L.H, mode: setup.mode,
         walls: setup.walls.map((w) => ({ address: w.address, channel: w.channel, width: w.width, height: w.height, name: w.name, region: L.regions[w.id] })),
       };
     }
@@ -146,5 +215,6 @@
     };
   }
 
-  return { makeWall, defaultSetup, normalizeSetup, wallSize, spanLayout, renderWalls, bankGeometry };
+  return { makeWall, defaultSetup, normalizeSetup, wallSize, spanLayout, groupLayout, layoutFor, groupCanvas, arrangeGroup,
+    renderWalls, bankGeometry };
 });

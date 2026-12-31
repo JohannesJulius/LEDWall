@@ -257,15 +257,76 @@
     box.innerHTML = '';
     const s = setup();
     const onRoom = () => { A.changed(); if (ready) buildRoom(); };
-    const mode = el('select', null, el('option', { value: 'copy' }, 'Jede Wand zeigt das ganze Pattern'), el('option', { value: 'span' }, 'Pattern über alle Wände verteilt'));
+    const mode = el('select', null, el('option', { value: 'copy' }, 'Jede Wand zeigt das ganze Pattern'), el('option', { value: 'span' }, 'Pattern über alle Wände verteilt'),
+      el('option', { value: 'group' }, 'Wände zusammenfassen'));
     mode.value = s.mode;
-    mode.addEventListener('change', () => { s.mode = mode.value; A.changed(); });
+    mode.addEventListener('change', () => {
+      s.mode = mode.value;
+      // Beim ersten Wechsel die ersten beiden Wände nebeneinander vorschlagen
+      if (s.mode === 'group' && !s.group.members.length) {
+        s.group.members = s.walls.slice(0, 2).map((w) => ({ id: w.id, x: 0, y: 0 }));
+        S.arrangeGroup(s, 'row');
+      }
+      A.changed();
+      renderSettings();
+    });
     box.append(
       field('Breite (m)', numField(s.room, 'w', 0.1, onRoom, { min: 1 })),
       field('Tiefe (m)', numField(s.room, 'd', 0.1, onRoom, { min: 1 })),
       field('Höhe (m)', numField(s.room, 'h', 0.1, onRoom, { min: 1 })),
       field('Inhalt', mode),
-      el('div', { class: 'muted', style: 'font-size:11px;margin-top:4px' }, '„Verteilt“: von vorne gesehen bilden alle Wände eine gemeinsame Leinwand.'));
+      el('div', { class: 'muted', style: 'font-size:11px;margin-top:4px' }, s.mode === 'group'
+        ? '„Zusammenfassen“: die gewählten Wände bilden per Software eine große Wand, egal wo sie im Raum stehen. Die Leinwand der Patterns passt sich an.'
+        : '„Verteilt“: von vorne gesehen bilden alle Wände eine gemeinsame Leinwand.'));
+    if (s.mode === 'group') box.append(groupEditor(s));
+  }
+
+  // Verbund: welche Wände dazugehören und wo sie im Verbund liegen (Pixel, oben links 0,0)
+  function groupEditor(s) {
+    const g = s.group;
+    const changedGroup = () => { A.changed(); rebuild(); updateInfo(); };
+    const info = el('div', { class: 'muted', style: 'font-size:11px;margin:6px 0' });
+    const updateInfo = () => {
+      const c = S.groupCanvas(s);
+      info.textContent = c ? 'Leinwand: ' + c.width + ' × ' + c.height + ' Pixel (Seitenverhältnis ' + ratio(c.width, c.height) + ')' : 'Noch keine Wand im Verbund: alle Wände zeigen das ganze Pattern.';
+    };
+    const rows = s.walls.map((w) => {
+      const m = g.members.find((x) => x.id === w.id);
+      const on = el('input', { type: 'checkbox' });
+      on.checked = !!m;
+      on.addEventListener('change', () => {
+        if (on.checked) {
+          const c = S.groupCanvas(s);
+          g.members.push({ id: w.id, x: c ? c.width : 0, y: 0 }); // rechts anhängen
+        } else {
+          g.members = g.members.filter((x) => x.id !== w.id);
+        }
+        A.changed(); rebuild(); renderSettings();
+      });
+      const cells = [el('label', { class: 'inline', style: 'display:flex;gap:6px;align-items:center' }, on, w.name + ' (' + w.width + '×' + w.height + ')')];
+      if (m) {
+        const xy = el('span', { style: 'display:flex;gap:4px;align-items:center' },
+          'x', numField(m, 'x', 1, changedGroup, { min: 0, style: 'width:56px' }), 'y', numField(m, 'y', 1, changedGroup, { min: 0, style: 'width:56px' }));
+        cells.push(xy);
+      }
+      return el('div', { class: 'row', style: 'grid-template-columns:1fr auto' }, ...cells);
+    });
+    const arrange = (how) => { S.arrangeGroup(s, how); A.changed(); rebuild(); renderSettings(); };
+    updateInfo();
+    return el('div', { class: 'group-editor', style: 'margin-top:8px' },
+      el('div', { class: 'lbl', style: 'font-size:12px;margin-bottom:4px' }, 'Wände im Verbund'),
+      ...rows,
+      el('div', { class: 'actions', style: 'margin-top:6px' },
+        el('button', { onclick: () => arrange('row') }, 'Nebeneinander'),
+        el('button', { onclick: () => arrange('column') }, 'Übereinander')),
+      info,
+      el('div', { class: 'muted', style: 'font-size:11px' }, 'Reihenfolge wie in der Liste. Lücken oder Versatz stellst du mit x/y ein. Wände außerhalb des Verbunds zeigen das ganze Bild, mittig auf ihr Seitenverhältnis zugeschnitten.'));
+  }
+
+  function ratio(w, h) {
+    const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+    const d = gcd(w, h);
+    return w / d + ':' + h / d;
   }
 
   function renderList() {

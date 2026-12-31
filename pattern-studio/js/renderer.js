@@ -724,7 +724,7 @@
       const o = L.setupOffset, walls = opts.walls;
       buf.set([0x4c, 0x57, 0x53, 0x31], o); // "LWS1"
       dv.setUint16(o + 4, walls.length, true);
-      dv.setUint8(o + 6, opts.mode === 'span' ? 1 : 0);
+      dv.setUint8(o + 6, opts.mode === 'span' || opts.mode === 'group' ? 1 : 0); // 1 = Ausschnitte (verteilt / Verbund)
       walls.forEach((w, i) => {
         const e = o + 8 + i * 32;
         const fx = (v) => Math.max(0, Math.min(65535, Math.round(v * 16)));
