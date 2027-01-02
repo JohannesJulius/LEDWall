@@ -58,6 +58,10 @@ Bei **Beides** zeigen die Panels am Pi die Wand mit der **Adresse des Pi** (Kart
 gleiche Adresse wie die Wand im Tab Raum). Wiedergabe, Tempo, Ableton Link, DMX, Licht-Brücke, Webseite
 und Live-Vorschau funktionieren in allen drei Arten gleich. Nach dem Umschalten startet der Dienst neu.
 
+**Flackern der Panels am Pi:** `install.sh` reserviert einen Prozessorkern für die Bildwiederholung
+(`isolcpus=3` in `cmdline.txt`, danach einmal `sudo reboot`). Bleibt es unruhig, hilft eine feste
+Bildwiederholrate: `SET refresh=120` (Hz, 0 = frei), ggf. zusätzlich `SET pwm_bits=8` oder ein anderer `div`.
+
 ## Steuern
 
 - **App, Tab Geräte → Raspberry Pi:** Pattern (zum nächsten Takt oder sofort), BPM, Tap, Sync, Play/Stop,

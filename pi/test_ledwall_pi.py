@@ -259,6 +259,22 @@ def test_both_uart_and_panels():
     assert L.apply_settings(dict(cfg), 'output=foo')[1].startswith('output')
 
 
+
+def test_scan_animates_on_panels():
+    """Lauflinie am Pi: die Panels bekommen laufend neue Bilder (nicht nur alle 2 s)."""
+    import threading, time
+    cfg, saved = L.load_config()
+    cfg['output'] = 'hub75'
+    rx = L.Receiver(cfg, saved, FakeOut, FakeUart)
+    rx.command('TEST %d' % L.TEST_SCAN)
+    stop = threading.Event()
+    t = threading.Thread(target=rx.display_loop, args=(stop,), daemon=True)
+    t.start(); time.sleep(0.5); stop.set(); t.join(1)
+    assert len(rx.out.frames) >= 6, len(rx.out.frames)
+    assert L.apply_settings(dict(cfg), 'refresh=120')[0]['refresh'] == 120
+    assert L.apply_settings(dict(cfg), 'refresh=-1')[1].startswith('refresh')
+
+
 def test_dmx_scenes_faders():
     d = L.Dmx({'channels': [{'ch': 1, 'name': 'Rot'}],
                'scenes': [{'name': 'A', 'fade': 0, 'values': {'1': 200, '3': 50}},
