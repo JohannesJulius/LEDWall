@@ -52,6 +52,9 @@ fi
 if [ -f "$CFG" ] && ! grep -q "^enable_uart=1" "$CFG"; then echo "enable_uart=1" >> "$CFG"; fi
 CMDLINE=/boot/firmware/cmdline.txt; [ -f "$CMDLINE" ] || CMDLINE=/boot/cmdline.txt
 if [ -f "$CMDLINE" ]; then sed -i -E 's/console=(serial0|ttyAMA0),[0-9]+ ?//' "$CMDLINE"; fi
+# Panels am Pi: einen Prozessorkern nur für die Bildwiederholung reservieren (rpi-rgb-led-matrix nutzt ihn
+# dann automatisch) -> kein Flackern, wenn nebenbei UART, DMX und Webseite laufen
+if [ -f "$CMDLINE" ] && ! grep -q "isolcpus=" "$CMDLINE"; then sed -i '1 s/$/ isolcpus=3/' "$CMDLINE"; NEED_REBOOT=1; fi
 
 if [ -n "$HOSTNAME_NEW" ]; then
   hostnamectl set-hostname "$HOSTNAME_NEW"
@@ -66,3 +69,5 @@ echo "Fertig. Status: systemctl status ledwall-pi   ·   Protokoll: journalctl -
 echo "In der App: Geräte → „+ Raspberry Pi per WLAN“ → $(hostname).local oder $(hostname -I | awk '{print $1}')"
 echo "Webseite zum Steuern: http://$(hostname).local"
 echo "Beim ersten Mal einmal neu starten (sudo reboot), damit UART und Ton-Einstellung greifen."
+[ -n "${NEED_REBOOT:-}" ] && echo ">>> Bitte jetzt neu starten: sudo reboot (Prozessorkern für die Panels reserviert)"
+true

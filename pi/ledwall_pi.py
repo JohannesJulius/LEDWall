@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 
-VERSION = '2.1.0'
+VERSION = '2.1.1'
 CONFIG_PATH = os.environ.get('LEDWALL_PI_CONFIG', '/etc/ledwall-pi/config.json')
 RUNTIME_PATH = os.environ.get('LEDWALL_PI_RUNTIME', '/run/ledwall-pi.json')
 BANK_PATH = os.environ.get('LEDWALL_PI_BANK', '/var/lib/ledwall-pi/bank.lwb')
@@ -59,7 +59,8 @@ FLAG_SHOW = 0x01
 ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR']
 MAPPINGS = ['regular', 'adafruit-hat', 'adafruit-hat-pwm', 'regular-pi1', 'classic', 'classic-pi1']
 # Felder, deren Änderung eine neue Einrichtung der Panels braucht (Dienst startet neu)
-HW_KEYS = ('output', 'baud', 'uart_device', 'pw', 'ph', 'order', 'mapping', 'div', 'pwm_bits', 'multiplexing', 'row_addr', 'no_hw_pulse')
+HW_KEYS = ('output', 'baud', 'uart_device', 'pw', 'ph', 'order', 'mapping', 'div', 'pwm_bits', 'multiplexing', 'row_addr', 'no_hw_pulse',
+           'refresh')
 
 
 def default_config():
@@ -69,6 +70,7 @@ def default_config():
         'panels': [[0, 32, 0], [32, 32, 0], [0, 16, 0], [32, 16, 0], [0, 0, 0], [32, 0, 0]],
         'order': 0, 'bright': 255, 'gamma': 22,
         'mapping': 'regular', 'div': 2, 'pwm_bits': 11, 'multiplexing': 0, 'row_addr': 0, 'no_hw_pulse': False,
+        'refresh': 0,  # Bildwiederholrate der Panels begrenzen (Hz, 0 = frei): gleichmäßiger, weniger Flackern
         'udp_port': 4210, 'http_port': 80,
         'output': 'uart', 'uart_device': '/dev/serial0', 'baud': 2000000,
         'dmx_type': 'auto', 'dmx_device': 'auto', 'dmx_fps': 30,
@@ -658,6 +660,7 @@ class Output:
             'hardware_mapping': cfg['mapping'], 'gpio_slowdown': int(cfg['div']), 'pwm_bits': int(cfg['pwm_bits']),
             'multiplexing': int(cfg['multiplexing']), 'row_address_type': int(cfg['row_addr']),
             'led_rgb_sequence': ORDERS[cfg['order'] % 6], 'disable_hardware_pulsing': bool(cfg['no_hw_pulse']),
+            'limit_refresh_rate_hz': int(cfg.get('refresh', 0)),
             'drop_privileges': False, 'brightness': max(1, min(100, round(cfg['bright'] * 100 / 255))),
         }
         for k, v in opts.items():
@@ -1068,11 +1071,12 @@ class Receiver:
                     time.sleep(0.004)
                 continue
             self.shown_key = None
-            woke = self.dirty.wait(0.5)
+            anim = self.test == TEST_SCAN   # Lauflinie: 25 Bilder pro Sekunde
+            woke = self.dirty.wait(0.04 if anim else 0.5)
             self.dirty.clear()
             now = time.time()
             # Wartebild / Ident nur gelegentlich neu zeichnen
-            if not woke and now - last_idle < 2 and not (now < self.ident_until):
+            if not woke and not anim and now - last_idle < 2 and not (now < self.ident_until):
                 continue
             last_idle = now
             img = self.current_image()
@@ -1290,7 +1294,7 @@ def apply_settings(cfg, args):
         try:
             if k == 'name':
                 t['name'] = v[:23]
-            elif k in ('addr', 'w', 'h', 'pw', 'ph', 'order', 'bright', 'gamma', 'div', 'pwm_bits', 'multiplexing', 'row_addr'):
+            elif k in ('addr', 'w', 'h', 'pw', 'ph', 'order', 'bright', 'gamma', 'div', 'pwm_bits', 'multiplexing', 'row_addr', 'refresh'):
                 t[k] = int(v)
             elif k == 'panels':
                 t['panels'] = [[int(a) for a in p.split(',')[:3]] + [0] * (3 - len(p.split(','))) for p in v.split(';') if p]
@@ -1324,6 +1328,8 @@ def apply_settings(cfg, args):
         return None, 'dmx_type: auto, enttec-pro, open-dmx, off'
     if t['mapping'] not in MAPPINGS:
         return None, 'mapping: ' + ', '.join(MAPPINGS)
+    if not 0 <= int(t.get('refresh', 0)) <= 1000:
+        return None, 'refresh 0..1000 Hz (0 = frei)'
     if not 0 <= t['div'] <= 5:
         return None, 'div 0..5 (gpio_slowdown)'
     t['bright'] = max(0, min(255, t['bright']))
